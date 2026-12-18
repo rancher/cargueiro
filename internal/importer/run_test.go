@@ -158,23 +158,28 @@ func TestRunImportsEveryVersion(t *testing.T) {
 	var entry repo.ChartVersion
 	require.NoError(t, yaml.UnmarshalStrict(data, &entry))
 	manifest := reg.stored[testRegistry+"/fleet:110.0.3_up0.16.3"].ManifestDigest
-	require.Equal(t, []string{"oci://" + testRegistry + "/fleet:110.0.3_up0.16.3@" + manifest}, entry.URLs, "the url points to the manifest that is in the registry")
+	require.Equal(t, []string{
+		"assets/fleet/fleet-110.0.3+up0.16.3.tgz",
+		"oci://" + testRegistry + "/fleet:110.0.3_up0.16.3@" + manifest,
+	}, entry.URLs, "the path of the archive, and then the url of the manifest that is in the registry")
 	require.Equal(t, "old fleet", entry.Description, "the rest of the entry is as it was")
 	require.NotEmpty(t, entry.Digest, "and it keeps the digest of the archive")
 
-	t.Run("the entries are what index lists", func(t *testing.T) {
-		// A legacy version must have its archive. The import does not copy it yet, so
-		// these stand for it.
+	t.Run("every archive is copied, as it is in the source", func(t *testing.T) {
 		for _, ref := range []index.Ref{
 			{Chart: "fleet", Version: "110.0.4+up0.16.4"},
 			{Chart: "fleet", Version: "110.0.3+up0.16.3"},
 			{Chart: "fleet-crd", Version: "110.0.3+up0.16.3"},
 		} {
-			path := filepath.Join(repoDir, filepath.FromSlash(index.ArchiveName(ref)))
-			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
-			require.NoError(t, os.WriteFile(path, []byte("archive"), 0o600))
+			want, err := os.ReadFile(filepath.Join(source, filepath.FromSlash(index.ArchiveName(ref))))
+			require.NoError(t, err)
+			got, err := os.ReadFile(filepath.Join(repoDir, filepath.FromSlash(index.ArchiveName(ref))))
+			require.NoError(t, err)
+			require.Equal(t, want, got, ref.Chart+" "+ref.Version)
 		}
+	})
 
+	t.Run("the entries are what index lists", func(t *testing.T) {
 		plan, err := index.Write(context.Background(), loadRules(t), repoDir, index.Options{DryRun: true})
 
 		require.NoError(t, err)
@@ -289,4 +294,35 @@ func TestRunNeverReplacesALogo(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(repoDir, "assets", "logos", "fleet.svg"))
 	require.NoError(t, err)
 	require.Equal(t, "the logo that is there", string(got))
+}
+
+func TestRunLeavesAnArchiveThatIsThereAlone(t *testing.T) {
+	const version = "110.0.3+up0.16.3"
+	source := realSource(t, map[string][]string{"fleet": {version}}, nil)
+	repoDir := importRepo(t)
+	archive := filepath.Join(repoDir, filepath.FromSlash(index.ArchiveName(index.Ref{Chart: "fleet", Version: version})))
+	require.NoError(t, os.MkdirAll(filepath.Dir(archive), 0o750))
+	require.NoError(t, os.WriteFile(archive, []byte("left by a run that was cut off"), 0o600))
+
+	report, err := runImport(t, source, repoDir, newFakeRegistry())
+
+	require.NoError(t, err)
+	require.Equal(t, "pushed fleet "+version+"\n", report)
+	got, err := os.ReadFile(archive)
+	require.NoError(t, err)
+	require.Equal(t, "left by a run that was cut off", string(got), "it is not replaced, and not compared")
+	require.FileExists(t, filepath.Join(repoDir, "legacy", "fleet", version+".yaml"), "and the entry is written")
+}
+
+func TestRunWritesNoEntryWhenTheArchiveCannotBeCopied(t *testing.T) {
+	const version = "110.0.3+up0.16.3"
+	source := realSource(t, map[string][]string{"fleet": {version}}, nil)
+	repoDir := importRepo(t)
+	// Something that is not a file, where the archive goes.
+	require.NoError(t, os.MkdirAll(filepath.Join(repoDir, filepath.FromSlash(index.ArchiveName(index.Ref{Chart: "fleet", Version: version}))), 0o750))
+
+	_, err := runImport(t, source, repoDir, newFakeRegistry())
+
+	require.ErrorContains(t, err, "is not a regular file")
+	require.NoFileExists(t, filepath.Join(repoDir, "legacy", "fleet", version+".yaml"), "the entry is the last thing, so it is not there")
 }

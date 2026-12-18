@@ -49,9 +49,12 @@ type looked struct {
 // have the tag with other content. A tag that has the archive is adopted and not
 // pushed again, so a run that was cut off after a push finds it where it left
 // it. Then the logos are copied, and each version is pushed, if it was not there,
-// checked in the registry, and only then written to legacy/: the entry is the
-// last thing done for a version, so a run that stops anywhere is run again to
-// finish, and what is in legacy/ is complete.
+// checked in the registry, its archive is copied from the source into assets/, and
+// only then is the entry written to legacy/: the entry is the last thing done for a
+// version, so a run that stops anywhere is run again to finish, and what is in
+// legacy/ is complete. An archive that is in assets/ already, from a run that was
+// cut off, is not copied again and not compared: the source is the one that was
+// checked.
 //
 // The three digests that must be the same are the sha256 of the archive in the
 // source, the digest of the index of the source, and the digest of the chart in
@@ -150,18 +153,50 @@ func importVersion(ctx context.Context, repoDir string, item Item, seen looked, 
 	if info.ChartDigest != wantDigest(item) {
 		return "", fmt.Errorf("%s: the chart in the registry has the digest %s, but the archive has %s", item.Reference, info.ChartDigest, wantDigest(item))
 	}
+	if err := copyArchive(repoDir, item); err != nil {
+		return "", err
+	}
 	if err := writeEntry(repoDir, item, info.ManifestDigest); err != nil {
 		return "", err
 	}
 	return did, nil
 }
 
+// copyArchive copies the archive of a version from the source into assets/, where
+// the index serves it from. It does nothing when the archive is there already, and
+// it never replaces a file.
+func copyArchive(repoDir string, item Item) error {
+	ref := index.Ref{Chart: item.Chart, Version: item.Entry.Version}
+	name := fmt.Sprintf("%s %s", item.Chart, item.Entry.Version)
+
+	there, err := hasArchive(repoDir, ref)
+	if err != nil {
+		return err
+	}
+	if there {
+		return nil
+	}
+	data, err := os.ReadFile(item.Archive)
+	if err != nil {
+		return fmt.Errorf("%s: read the archive: %w", name, err)
+	}
+	var batch fsutil.Batch
+	if err := batch.Write(filepath.Join(repoDir, filepath.FromSlash(index.ArchiveName(ref))), data); err != nil {
+		return fmt.Errorf("%s: copy the archive: %w", name, err)
+	}
+	return nil
+}
+
 // writeEntry writes the legacy entry of a version: the entry of the index of the
-// source, as it is, with the URL that points to the manifest in the registry. It
-// never replaces a file.
+// source, as it is, with two URLs: the path of its archive in assets/, as the old
+// index had it, and the one that points to the manifest in the registry. It never
+// replaces a file.
 func writeEntry(repoDir string, item Item, manifestDigest string) error {
 	entry := *item.Entry
-	entry.URLs = []string{"oci://" + item.Reference + "@" + manifestDigest}
+	entry.URLs = []string{
+		index.ArchiveName(index.Ref{Chart: item.Chart, Version: item.Entry.Version}),
+		"oci://" + item.Reference + "@" + manifestDigest,
+	}
 	data, err := yaml.Marshal(&entry)
 	if err != nil {
 		return fmt.Errorf("%s %s: %w", item.Chart, item.Entry.Version, err)

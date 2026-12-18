@@ -101,7 +101,11 @@ func TestImportReportsWhatItWouldImportAndWritesNothing(t *testing.T) {
 func TestImportLeavesWhatIsInLegacyAlone(t *testing.T) {
 	source := oldSystem(t, map[string][]string{"fleet": {"110.0.3+up0.16.3"}}, nil)
 	repoDir := t.TempDir()
-	write(t, filepath.Join(repoDir, "legacy", "fleet", "110.0.3+up0.16.3.yaml"), "x")
+	// A version that is complete: its entry lists its archive first, and the archive is there.
+	write(t, filepath.Join(repoDir, "legacy", "fleet", "110.0.3+up0.16.3.yaml"), "apiVersion: v2\ndigest: "+strings.Repeat("a", 64)+
+		"\nname: fleet\nurls:\n- assets/fleet/fleet-110.0.3+up0.16.3.tgz\n- oci://registry.example.com/fleet:110.0.3_up0.16.3@sha256:"+strings.Repeat("b", 64)+
+		"\nversion: 110.0.3+up0.16.3\n")
+	write(t, filepath.Join(repoDir, "assets", "fleet", "fleet-110.0.3+up0.16.3.tgz"), "archive")
 
 	res := runImport(t, source, repoDir, "2.15")
 
@@ -195,13 +199,17 @@ func TestImportPushesToARegistryAndIndexAndAuditAcceptIt(t *testing.T) {
 	require.NoError(t, err)
 	manifest := manifestDigest(t, registry, "fleet", "110.0.3_up0.16.3")
 	require.Contains(t, string(entry), "oci://"+registry+"/fleet:110.0.3_up0.16.3@"+manifest, "the entry pins the manifest that is in the registry")
+	require.Contains(t, string(entry), "urls:\n- assets/fleet/fleet-110.0.3+up0.16.3.tgz\n- oci://", "and lists its archive first")
+	for _, file := range []string{"fleet/fleet-110.0.3+up0.16.3.tgz", "fleet/fleet-110.0.4+up0.16.4.tgz", "fleet-crd/fleet-crd-110.0.3+up0.16.3.tgz"} {
+		require.Equal(t, readFile(t, filepath.Join(source, "assets", file)), readFile(t, filepath.Join(repoDir, "assets", file)), file+" is copied as it is")
+	}
 
 	t.Run("index lists the legacy versions without the registry", func(t *testing.T) {
 		res := harness.Cargueiro(t, t.TempDir(), "index", "--repo", repoDir)
 
 		require.Zero(t, res.ExitCode, res.Stderr)
 		require.Equal(t, "add legacy fleet 110.0.3+up0.16.3\nadd legacy fleet 110.0.4+up0.16.4\nadd legacy fleet-crd 110.0.3+up0.16.3\n", res.Stdout)
-		require.Contains(t, readFile(t, filepath.Join(repoDir, "index.yaml")), "fleet:110.0.3_up0.16.3@"+manifest)
+		require.Contains(t, readFile(t, filepath.Join(repoDir, "index.yaml")), "    urls:\n    - assets/fleet/fleet-110.0.3+up0.16.3.tgz\n    - oci://"+registry+"/fleet:110.0.3_up0.16.3@"+manifest)
 	})
 
 	t.Run("audit leaves them out", func(t *testing.T) {

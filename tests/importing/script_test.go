@@ -73,6 +73,7 @@ func TestLegacyImportScriptImportsEveryFamilyWithACommitEach(t *testing.T) {
 	for _, want := range []string{"legacy/fleet/105.0.1+up0.9.1.yaml", "legacy/fleet/110.0.1+up0.16.1.yaml", "legacy/fleet/110.0.2+up0.16.2.yaml", "legacy/fleet-crd/110.0.1+up0.16.1.yaml"} {
 		require.Contains(t, fleetFiles, want, "both minors of a family are in its one commit")
 	}
+	require.Contains(t, fleetFiles, "assets/fleet/fleet-110.0.1+up0.16.1.tgz", "and so are their archives")
 	require.Equal(t, "index.yaml", git(t, repoDir, "show", "--format=", "--name-only", "HEAD"))
 	require.Equal(t, 9, strings.Count(readFile(t, filepath.Join(repoDir, "index.yaml")), "\n    version: "), "every version is in the index")
 

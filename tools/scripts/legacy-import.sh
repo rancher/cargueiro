@@ -169,7 +169,7 @@ mapfile -t minors < <(list_minors)
 # The work is only done in these paths, so that a commit has nothing but imported
 # versions. A run that was cut off leaves its files here, uncommitted, and the next
 # one finishes them.
-work_paths=(legacy assets/logos index.yaml)
+work_paths=(legacy assets index.yaml)
 
 if [ "$dry_run" -eq 0 ]; then
 	pathspec=(.)
@@ -197,13 +197,13 @@ run_import() {
 	return "$status"
 }
 
-# commit_family commits what the family left in legacy/ and assets/logos/, with the
+# commit_family commits what the family left in legacy/ and assets/, with the
 # number of versions of each minor in the message. It does nothing when there is
 # nothing to commit.
 commit_family() {
 	local family=$1 summary=$2 path
 	local paths=()
-	for path in legacy assets/logos; do
+	for path in legacy assets; do
 		[ ! -e "$repo_dir/$path" ] || paths+=("$path")
 	done
 	[ ${#paths[@]} -gt 0 ] || return 0
