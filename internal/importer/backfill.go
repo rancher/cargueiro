@@ -9,8 +9,9 @@ import (
 // entry when the entry does not list it. The entry is the last thing done, so a run that
 // stops is run again to finish. It needs no registry: the entry has its url already.
 func backfill(repoDir string, item Item) error {
-	if err := copyArchive(repoDir, item); err != nil {
+	ref := index.Ref{Chart: item.Chart, Version: item.Entry.Version}
+	if err := index.CopyArchive(item.Archive, repoDir, ref); err != nil {
 		return err
 	}
-	return index.AddArchiveURL(repoDir, index.Ref{Chart: item.Chart, Version: item.Entry.Version})
+	return index.AddArchiveURL(repoDir, ref)
 }

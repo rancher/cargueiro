@@ -164,38 +164,13 @@ func importVersion(ctx context.Context, repoDir string, item Item, seen looked, 
 	if info.ChartDigest != wantDigest(item) {
 		return "", fmt.Errorf("%s: the chart in the registry has the digest %s, but the archive has %s", item.Reference, info.ChartDigest, wantDigest(item))
 	}
-	if err := copyArchive(repoDir, item); err != nil {
+	if err := index.CopyArchive(item.Archive, repoDir, index.Ref{Chart: item.Chart, Version: item.Entry.Version}); err != nil {
 		return "", err
 	}
 	if err := writeEntry(repoDir, item, info.ManifestDigest); err != nil {
 		return "", err
 	}
 	return did, nil
-}
-
-// copyArchive copies the archive of a version from the source into assets/, where
-// the index serves it from. It does nothing when the archive is there already, and
-// it never replaces a file.
-func copyArchive(repoDir string, item Item) error {
-	ref := index.Ref{Chart: item.Chart, Version: item.Entry.Version}
-	name := fmt.Sprintf("%s %s", item.Chart, item.Entry.Version)
-
-	there, err := index.HasArchive(repoDir, ref)
-	if err != nil {
-		return err
-	}
-	if there {
-		return nil
-	}
-	data, err := os.ReadFile(item.Archive)
-	if err != nil {
-		return fmt.Errorf("%s: read the archive: %w", name, err)
-	}
-	var batch fsutil.Batch
-	if err := batch.Write(filepath.Join(repoDir, filepath.FromSlash(index.ArchiveName(ref))), data); err != nil {
-		return fmt.Errorf("%s: copy the archive: %w", name, err)
-	}
-	return nil
 }
 
 // writeEntry writes the legacy entry of a version: the entry of the index of the
