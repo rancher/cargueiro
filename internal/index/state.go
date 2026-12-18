@@ -26,7 +26,7 @@ type State struct {
 	// Archives are the versions that have a .tgz in assets/.
 	Archives []Ref
 	// Legacy are the versions that have an entry in legacy/: the ones of the old
-	// system, imported as they are. They have no archive in assets/, and none of
+	// system, imported as they are. Each has its archive in assets/, and none of
 	// them is also in Entries.
 	Legacy []Ref
 }
@@ -35,8 +35,8 @@ type State struct {
 // say: the versions to add to it, and the versions to take out of it.
 type Plan struct {
 	Add []Ref
-	// AddLegacy are the legacy versions to add. Nothing is checked or pulled for
-	// them, because they are written as they were published.
+	// AddLegacy are the legacy versions to add. Nothing is pulled for them, because
+	// they are written as they were published.
 	AddLegacy []Ref
 	Withdraw  []Ref
 }
@@ -63,8 +63,9 @@ func (p Plan) Report() string {
 
 // Plan works out what to do, with each list sorted by chart and then by version.
 //
-// A legacy version is never withdrawn, has no archive, and is added when it is not in
-// the index yet. It cannot also be an entry.
+// A legacy version is never withdrawn, must have its archive in assets/, and is added
+// when it is not in the index yet. It cannot also be an entry. Whether its entry lists
+// the archive is not a matter of State: the archive is what is required.
 //
 // A version is never removed once it is in the index, other than by withdrawing it,
 // and the index and assets/ never hold what the entries do not. So Plan fails,
@@ -92,12 +93,12 @@ func (s State) Plan() (Plan, error) {
 		switch {
 		case isLegacy && entry:
 			problems = append(problems, fmt.Errorf("%s %s is in entries/ and in legacy/", ref.Chart, ref.Version))
-		case isLegacy && archived:
-			problems = append(problems, fmt.Errorf("assets/ has an archive of %s %s, which is a legacy version: it has none", ref.Chart, ref.Version))
+		case isLegacy && !archived:
+			problems = append(problems, fmt.Errorf("%s %s is a legacy version and has no archive in assets/", ref.Chart, ref.Version))
 		case isLegacy && !indexed:
 			plan.AddLegacy = append(plan.AddLegacy, ref)
 		case isLegacy:
-			// Published already, as it was imported.
+			// Published already.
 		case indexed && !entry:
 			problems = append(problems, fmt.Errorf("%s %s is in index.yaml but has no entry: entries are never removed", ref.Chart, ref.Version))
 		case archived && !entry:

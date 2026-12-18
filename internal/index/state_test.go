@@ -94,20 +94,21 @@ func TestPlan(t *testing.T) {
 			want: Plan{},
 		},
 		{
-			name: "a legacy version that is not published yet is added, with no archive",
+			name: "a legacy version that is not published yet is added, with its archive",
 			state: State{
-				Entries: fleet("1"),
-				Legacy:  fleet("0.9", "0.8"),
+				Entries:  fleet("1"),
+				Legacy:   fleet("0.9", "0.8"),
+				Archives: fleet("0.8", "0.9"),
 			},
 			want: Plan{Add: fleet("1"), AddLegacy: fleet("0.8", "0.9")},
 		},
 		{
-			name: "a legacy version that is published needs no entry in entries/ and no archive",
+			name: "a legacy version that is published needs no entry in entries/",
 			state: State{
 				Entries:   fleet("1"),
 				Legacy:    fleet("0.9"),
 				Published: fleet("0.9", "1"),
-				Archives:  fleet("1"),
+				Archives:  fleet("0.9", "1"),
 			},
 			want: Plan{},
 		},
@@ -204,13 +205,19 @@ func TestPlanFails(t *testing.T) {
 			wantErr: []string{"fleet 1 is in entries/ and in legacy/"},
 		},
 		{
-			name: "a legacy version that has an archive",
+			name: "a legacy version that has no archive",
 			state: State{
 				Legacy:    fleet("0.9"),
 				Published: fleet("0.9"),
-				Archives:  fleet("0.9"),
 			},
-			wantErr: []string{"assets/ has an archive of fleet 0.9, which is a legacy version: it has none"},
+			wantErr: []string{"fleet 0.9 is a legacy version and has no archive in assets/"},
+		},
+		{
+			name: "a legacy version that is not published yet and has no archive",
+			state: State{
+				Legacy: fleet("0.9"),
+			},
+			wantErr: []string{"fleet 0.9 is a legacy version and has no archive in assets/"},
 		},
 		{
 			name: "a published version with no entry in either folder",

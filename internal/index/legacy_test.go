@@ -16,6 +16,9 @@ const (
 	legacyVersion = "110.0.3+up0.16.3"
 	legacyDigest  = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	legacyURL     = "oci://registry.example.com/rancher/catalog/fleet:110.0.3_up0.16.3@" + pinnedOne
+	// legacyArchive is where the archive of legacyVersion is, and legacyBoth the urls
+	// of its entry once it lists the archive too.
+	legacyArchive = "assets/fleet/fleet-" + legacyVersion + ".tgz"
 )
 
 // legacyText returns the legacy entry of the fleet chart in a version: the entry
@@ -36,6 +39,21 @@ version: ` + version + `
 `
 }
 
+// legacyBothText returns the legacy entry of legacyVersion with the path of its
+// archive first and the url of the registry second.
+func legacyBothText(version, digest string) string {
+	return strings.Replace(legacyText(version, digest, legacyURL), "- "+legacyURL, "- "+legacyArchive+"\n- "+legacyURL, 1)
+}
+
+// readFile returns the content of the file at path.
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(data)
+}
+
 // legacyRepo returns a charts repository with the legacy version and, when new
 // is not empty, a new version in entries/.
 func legacyRepo(t *testing.T, files map[string]string) string {
@@ -49,7 +67,10 @@ func legacyRepo(t *testing.T, files map[string]string) string {
 
 func TestWriteLegacyOnly(t *testing.T) {
 	fake := &fakePull{}
-	dir := legacyRepo(t, map[string]string{"legacy/fleet/" + legacyVersion + ".yaml": legacyText(legacyVersion, legacyDigest, legacyURL)})
+	dir := legacyRepo(t, map[string]string{
+		"legacy/fleet/" + legacyVersion + ".yaml": legacyText(legacyVersion, legacyDigest, legacyURL),
+		legacyArchive: "archive",
+	})
 
 	plan, err := Write(context.Background(), loadRules(t), dir, Options{Registry: testRegistry, Pull: fake.pull})
 
@@ -57,10 +78,10 @@ func TestWriteLegacyOnly(t *testing.T) {
 	require.Equal(t, Plan{AddLegacy: []Ref{{Chart: "fleet", Version: legacyVersion}}}, plan)
 	require.Equal(t, "add legacy fleet "+legacyVersion+"\n", plan.Report())
 	require.Empty(t, fake.calls, "nothing is pulled for a legacy version")
-	require.NoDirExists(t, filepath.Join(dir, "assets"), "and it has no archive")
+	require.Equal(t, "archive", readFile(t, filepath.Join(dir, legacyArchive)), "its archive is left as it is")
 	index, err := os.ReadFile(filepath.Join(dir, "index.yaml"))
 	require.NoError(t, err)
-	require.Contains(t, string(index), "digest: "+legacyDigest+"\n", "the digest is the one of the entry")
+	require.Contains(t, string(index), "digest: "+legacyDigest+"\n", "the digest is the one of the entry, not of the archive")
 	require.Contains(t, string(index), "- "+legacyURL+"\n")
 	require.Contains(t, string(index), "created: \"2025-10-20T11:00:00Z\"\n", "with the date it had")
 	require.Contains(t, string(index), "version: "+legacyVersion+"\n", "and its +")
@@ -68,10 +89,12 @@ func TestWriteLegacyOnly(t *testing.T) {
 
 func TestWriteLegacyNextToANewVersion(t *testing.T) {
 	const second = "111.0.4+up0.17.4"
+	archiveSum := digestOf([]byte("archive"))
 	fake := &fakePull{archives: map[string][]byte{pinnedTwo: archiveOf(t, chartYAMLOf(second))}}
 	dir := legacyRepo(t, map[string]string{
-		"legacy/fleet/" + legacyVersion + ".yaml": legacyText(legacyVersion, legacyDigest, legacyURL),
-		"entries/fleet/" + second + ".yaml":       entryText(second, pinnedTwo),
+		"legacy/fleet/" + legacyVersion + ".yaml": legacyText(legacyVersion, archiveSum, legacyURL),
+		legacyArchive:                       "archive",
+		"entries/fleet/" + second + ".yaml": entryText(second, pinnedTwo),
 	})
 	cfg := loadRules(t)
 
@@ -82,7 +105,6 @@ func TestWriteLegacyNextToANewVersion(t *testing.T) {
 	require.Len(t, fake.calls, 1, "only the new version is pulled")
 	require.Equal(t, pinnedTwo, fake.calls[0].digest)
 	require.FileExists(t, filepath.Join(dir, "assets", "fleet", "fleet-"+second+".tgz"))
-	require.NoFileExists(t, filepath.Join(dir, "assets", "fleet", "fleet-"+legacyVersion+".tgz"))
 	index, err := os.ReadFile(filepath.Join(dir, "index.yaml"))
 	require.NoError(t, err)
 	require.Less(t, strings.Index(string(index), "version: "+second), strings.Index(string(index), "version: "+legacyVersion), "newest first")
@@ -111,8 +133,44 @@ func TestWriteLegacyNextToANewVersion(t *testing.T) {
 	})
 }
 
+func TestWriteLegacyWithItsArchiveListed(t *testing.T) {
+	archiveSum := digestOf([]byte("archive"))
+	dir := legacyRepo(t, map[string]string{
+		"legacy/fleet/" + legacyVersion + ".yaml": legacyBothText(legacyVersion, archiveSum),
+		legacyArchive: "archive",
+	})
+	cfg := loadRules(t)
+
+	plan, err := Write(context.Background(), cfg, dir, Options{Registry: testRegistry, Pull: (&fakePull{}).pull})
+
+	require.NoError(t, err)
+	require.Equal(t, Plan{AddLegacy: []Ref{{Chart: "fleet", Version: legacyVersion}}}, plan)
+	index := readFile(t, filepath.Join(dir, "index.yaml"))
+	require.Contains(t, index, "    urls:\n    - "+legacyArchive+"\n    - "+legacyURL+"\n", "the archive is the first url")
+	require.Contains(t, index, "digest: "+archiveSum+"\n")
+
+	t.Run("a second run changes nothing", func(t *testing.T) {
+		plan, err := Write(context.Background(), cfg, dir, Options{Registry: testRegistry, Pull: (&fakePull{}).pull})
+
+		require.NoError(t, err)
+		require.Equal(t, Plan{}, plan)
+		require.Equal(t, index, readFile(t, filepath.Join(dir, "index.yaml")))
+	})
+
+	t.Run("a published archive that changed is refused", func(t *testing.T) {
+		writeFiles(t, dir, map[string]string{legacyArchive: "another archive"})
+
+		_, err := Write(context.Background(), cfg, dir, Options{Registry: testRegistry, Pull: (&fakePull{}).pull})
+
+		require.ErrorContains(t, err, "has changed since it was published")
+	})
+}
+
 func TestWriteLegacyDryRun(t *testing.T) {
-	dir := legacyRepo(t, map[string]string{"legacy/fleet/" + legacyVersion + ".yaml": legacyText(legacyVersion, legacyDigest, legacyURL)})
+	dir := legacyRepo(t, map[string]string{
+		"legacy/fleet/" + legacyVersion + ".yaml": legacyText(legacyVersion, legacyDigest, legacyURL),
+		legacyArchive: "archive",
+	})
 
 	plan, err := Write(context.Background(), loadRules(t), dir, Options{Registry: testRegistry, DryRun: true})
 
@@ -136,12 +194,14 @@ func TestWriteLegacyFails(t *testing.T) {
 			wantErr: "fleet " + legacyVersion + " is in entries/ and in legacy/",
 		},
 		{
-			name: "a legacy version that has an archive",
-			files: map[string]string{
-				"legacy/fleet/" + legacyVersion + ".yaml":      legacyText(legacyVersion, legacyDigest, legacyURL),
-				"assets/fleet/fleet-" + legacyVersion + ".tgz": "archive",
-			},
-			wantErr: "which is a legacy version: it has none",
+			name:    "a legacy version that has no archive",
+			files:   map[string]string{"legacy/fleet/" + legacyVersion + ".yaml": legacyText(legacyVersion, legacyDigest, legacyURL)},
+			wantErr: "fleet " + legacyVersion + " is a legacy version and has no archive in assets/",
+		},
+		{
+			name:    "a legacy entry that lists an archive that is not there",
+			files:   map[string]string{"legacy/fleet/" + legacyVersion + ".yaml": legacyBothText(legacyVersion, legacyDigest)},
+			wantErr: "fleet " + legacyVersion + " is a legacy version and has no archive in assets/",
 		},
 		{
 			name:    "a withdrawn legacy entry",
@@ -190,7 +250,10 @@ func TestWriteWithoutAnEntriesFolder(t *testing.T) {
 	// A repository that has only legacy versions has no entries/: git does not
 	// keep an empty folder.
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{"legacy/fleet/" + legacyVersion + ".yaml": legacyText(legacyVersion, legacyDigest, legacyURL)})
+	writeFiles(t, dir, map[string]string{
+		"legacy/fleet/" + legacyVersion + ".yaml": legacyText(legacyVersion, legacyDigest, legacyURL),
+		legacyArchive: "archive",
+	})
 
 	plan, err := Write(context.Background(), loadRules(t), dir, Options{Registry: testRegistry, Pull: (&fakePull{}).pull})
 

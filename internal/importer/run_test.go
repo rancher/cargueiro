@@ -163,6 +163,18 @@ func TestRunImportsEveryVersion(t *testing.T) {
 	require.NotEmpty(t, entry.Digest, "and it keeps the digest of the archive")
 
 	t.Run("the entries are what index lists", func(t *testing.T) {
+		// A legacy version must have its archive. The import does not copy it yet, so
+		// these stand for it.
+		for _, ref := range []index.Ref{
+			{Chart: "fleet", Version: "110.0.4+up0.16.4"},
+			{Chart: "fleet", Version: "110.0.3+up0.16.3"},
+			{Chart: "fleet-crd", Version: "110.0.3+up0.16.3"},
+		} {
+			path := filepath.Join(repoDir, filepath.FromSlash(index.ArchiveName(ref)))
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+			require.NoError(t, os.WriteFile(path, []byte("archive"), 0o600))
+		}
+
 		plan, err := index.Write(context.Background(), loadRules(t), repoDir, index.Options{DryRun: true})
 
 		require.NoError(t, err)

@@ -95,6 +95,11 @@ func Write(ctx context.Context, cfg *rules.Config, dir string, opts Options) (Pl
 	if err := checkArchivesUnchanged(published, digests); err != nil {
 		return Plan{}, err
 	}
+	// The digest of a legacy entry is the one the old index had, not one to be set
+	// from the archive next to it.
+	for _, ref := range entries.legacy {
+		delete(digests, ref)
+	}
 	setDigests(entries.all, digests)
 	if err := checkUnchanged(published, entries.all); err != nil {
 		return Plan{}, err
