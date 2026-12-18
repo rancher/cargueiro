@@ -161,7 +161,7 @@ func TestWriteLegacyFails(t *testing.T) {
 		{
 			name:    "a url that is not an oci reference",
 			files:   map[string]string{"legacy/fleet/" + legacyVersion + ".yaml": legacyText(legacyVersion, legacyDigest, "assets/fleet/fleet-110.0.3.tgz")},
-			wantErr: "must have exactly one url, an oci:// reference",
+			wantErr: "is not an oci:// reference",
 		},
 		{
 			name:    "a file that is not called after its version",

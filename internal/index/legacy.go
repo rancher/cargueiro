@@ -52,7 +52,7 @@ func ReadLegacyVersion(dir string, ref Ref) (*LegacyVersion, error) {
 		return nil, fmt.Errorf("legacy %w", err)
 	}
 
-	where := fmt.Sprintf("legacy entry %s/%s/%s", LegacyDir, ref.Chart, file)
+	where := fmt.Sprintf("legacy entry %s/%s", ref.Chart, file)
 	switch {
 	case entry.Withdrawn:
 		return nil, fmt.Errorf("%s cannot be withdrawn", where)

@@ -257,12 +257,17 @@ func readLegacy(cfg *rules.Config, dir string) (map[string]repo.ChartVersions, e
 			continue
 		}
 		for _, f := range files {
-			entry, err := readLegacyEntry(filepath.Join(dir, LegacyDir, c.Name(), f.Name()), c.Name(), f.Name())
+			version, isEntry := strings.CutSuffix(f.Name(), ".yaml")
+			if !isEntry {
+				problems = append(problems, fmt.Errorf("%s/%s/%s is not an entry: it must be called <version>.yaml", LegacyDir, c.Name(), f.Name()))
+				continue
+			}
+			v, err := ReadLegacyVersion(dir, Ref{Chart: c.Name(), Version: version})
 			if err != nil {
 				problems = append(problems, err)
 				continue
 			}
-			legacy[c.Name()] = append(legacy[c.Name()], &entry.ChartVersion)
+			legacy[c.Name()] = append(legacy[c.Name()], v.Entry)
 		}
 	}
 	if len(problems) > 0 {
@@ -273,27 +278,6 @@ func readLegacy(cfg *rules.Config, dir string) (map[string]repo.ChartVersions, e
 
 // archiveDigestForm is the sha256 of an archive, in hex, as the index lists it.
 var archiveDigestForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
-// readLegacyEntry reads the legacy entry in path. It is an entry as the others,
-// and it is also checked to have what the index needs to list it without an
-// archive: the digest of the archive and the URL that points to the registry.
-// Nothing else is checked.
-func readLegacyEntry(path, name, file string) (*entryFile, error) {
-	entry, err := readEntry(path, name, file)
-	if err != nil {
-		return nil, fmt.Errorf("legacy %w", err)
-	}
-	where := fmt.Sprintf("legacy entry %s/%s", name, file)
-	switch {
-	case entry.Withdrawn:
-		return nil, fmt.Errorf("%s cannot be withdrawn", where)
-	case !archiveDigestForm.MatchString(entry.Digest):
-		return nil, fmt.Errorf("%s has the digest %q, but it must be the sha256 of the archive in hex", where, entry.Digest)
-	case len(entry.URLs) != 1 || !strings.HasPrefix(entry.URLs[0], "oci://"):
-		return nil, fmt.Errorf("%s must have exactly one url, an oci:// reference", where)
-	}
-	return entry, nil
-}
 
 // readChart reads the entries of one chart and returns them newest first, and
 // the versions among them that are withdrawn.
