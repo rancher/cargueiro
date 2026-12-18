@@ -59,18 +59,22 @@ func newReleaseCmd(opts *rootOptions, newRegistry releaseRegistryFactory) (*cobr
 			if err != nil {
 				return err
 			}
-			if dryRun || len(plan.Release) == 0 {
+			if dryRun || (len(plan.Release) == 0 && len(plan.Archive) == 0) {
 				if _, err := io.WriteString(cmd.OutOrStdout(), plan.Report()); err != nil {
 					return fmt.Errorf("write result: %w", err)
 				}
 				return nil
 			}
 
-			reg, restore, err := openReleaseRegistry(cmd, opts, newRegistry, plan, creds, productionUsername, plainHTTP)
-			if err != nil {
-				return err
+			// Giving an archive to a version needs no registry.
+			var reg release.Registry
+			if len(plan.Release) > 0 {
+				var restore func()
+				if reg, restore, err = openReleaseRegistry(cmd, opts, newRegistry, plan, creds, productionUsername, plainHTTP); err != nil {
+					return err
+				}
+				defer restore()
 			}
-			defer restore()
 			result, err := release.Run(cmd.Context(), releaseOpts, plan, reg, cmd.OutOrStdout())
 			if err != nil {
 				return err
