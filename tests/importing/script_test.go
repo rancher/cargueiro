@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -119,4 +120,58 @@ func TestLegacyImportScriptDryRunChangesNothing(t *testing.T) {
 	entries, err := os.ReadDir(repoDir)
 	require.NoError(t, err)
 	require.Len(t, entries, 2, "README.md and .git only")
+}
+
+func TestLegacyImportScriptCompletesWhatWasImportedBefore(t *testing.T) {
+	source := oldSystem(t, map[string][]string{"fleet": {"110.0.1+up0.16.1", "110.0.2+up0.16.2"}, "rancher-backup": {"110.0.3+up11.0.4"}}, nil)
+	repoDir := chartsRepo(t)
+	registry := newRegistryPath(t)
+	out, err := runScript(t, source, repoDir, registry)
+	require.NoError(t, err, out)
+
+	// The repository as it was before the archives came back: the entries list the registry
+	// only and there are no archives. It is what the script is run on in the migration.
+	for _, version := range []string{"110.0.1+up0.16.1", "110.0.2+up0.16.2"} {
+		path := filepath.Join(repoDir, "legacy", "fleet", version+".yaml")
+		write(t, path, strings.Replace(readFile(t, path), "- assets/fleet/fleet-"+version+".tgz\n", "", 1))
+	}
+	require.NoError(t, os.RemoveAll(filepath.Join(repoDir, "assets", "fleet")))
+	path := filepath.Join(repoDir, "legacy", "rancher-backup", "110.0.3+up11.0.4.yaml")
+	write(t, path, strings.Replace(readFile(t, path), "- assets/rancher-backup/rancher-backup-110.0.3+up11.0.4.tgz\n", "", 1))
+	require.NoError(t, os.RemoveAll(filepath.Join(repoDir, "assets", "rancher-backup")))
+	// The index of that time lists the registry only.
+	indexFile := filepath.Join(repoDir, "index.yaml")
+	write(t, indexFile, regexp.MustCompile(`(?m)^    - assets/[^\n]*\.tgz\n`).ReplaceAllString(readFile(t, indexFile), ""))
+	git(t, repoDir, "add", "-A")
+	git(t, repoDir, "commit", "-q", "-m", "before the archives")
+
+	t.Run("a dry run says what it would complete", func(t *testing.T) {
+		out, err := runScript(t, source, repoDir, registry, "--dry-run")
+
+		require.NoError(t, err, out)
+		require.Contains(t, out, "fleet 2.15: 2 versions to import")
+		require.Contains(t, out, "3 versions to import")
+	})
+
+	t.Run("each family gets its commit with its archives, and then the index", func(t *testing.T) {
+		out, err := runScript(t, source, repoDir, registry)
+
+		require.NoError(t, err, out)
+		require.Equal(t, "legacy: regenerate the index\nlegacy: import rancher-backup\nlegacy: import fleet\nbefore the archives", git(t, repoDir, "log", "--format=%s", "-4"))
+		require.Contains(t, git(t, repoDir, "show", "--format=", "--name-only", "HEAD~2"), "assets/fleet/fleet-110.0.1+up0.16.1.tgz")
+		require.Contains(t, git(t, repoDir, "show", "--format=", "--name-only", "HEAD~2"), "legacy/fleet/110.0.1+up0.16.1.yaml")
+		require.Equal(t, "", git(t, repoDir, "status", "--porcelain"), "nothing is left uncommitted")
+		require.Contains(t, readFile(t, filepath.Join(repoDir, "index.yaml")), "    - assets/fleet/fleet-110.0.1+up0.16.1.tgz\n    - oci://", "the index lists the archive first")
+		require.Contains(t, out, "done: 2 families imported")
+	})
+
+	t.Run("a second run does nothing", func(t *testing.T) {
+		before := git(t, repoDir, "rev-parse", "HEAD")
+
+		out, err := runScript(t, source, repoDir, registry)
+
+		require.NoError(t, err, out)
+		require.Equal(t, before, git(t, repoDir, "rev-parse", "HEAD"))
+		require.Contains(t, out, "done: 0 families imported")
+	})
 }

@@ -11,7 +11,9 @@
 #
 # For each family of rules.yaml that is released from rancher-charts, and for each
 # Rancher minor of the old system in it (2.10 to 2.15), it runs `cargueiro import`,
-# which pushes what the registry does not have and writes legacy/<chart>/<version>.yaml.
+# which pushes what the registry does not have, copies the archive of the version and
+# writes legacy/<chart>/<version>.yaml, and completes the versions that were imported
+# before without their archive.
 # When a family got anything, it commits legacy/ and assets/ as
 # "legacy: import <family>". After the last family it runs `cargueiro index`, which
 # needs no registry for legacy versions, and commits index.yaml. Then it checks that
@@ -220,7 +222,7 @@ if [ "$dry_run" -eq 1 ]; then
 	for family in "${families[@]}"; do
 		for minor in "${minors[@]}"; do
 			run_import "$family" "$minor" --dry-run || die "the dry run of $family $minor failed"
-			count=$(grep -c '^import ' "$output" || true)
+			count=$(grep -c -E '^(import|archive) ' "$output" || true)
 			if [ "$count" -gt 0 ]; then
 				echo "$family $minor: $count versions to import"
 				total=$((total + count))
@@ -235,7 +237,7 @@ for family in "${families[@]}"; do
 	summary=""
 	for minor in "${minors[@]}"; do
 		run_import "$family" "$minor" || die "the import of $family $minor failed: run it again to finish, what was done is kept"
-		count=$(grep -c -E '^(pushed|adopted) ' "$output" || true)
+		count=$(grep -c -E '^(pushed|adopted|archived) ' "$output" || true)
 		if [ "$count" -gt 0 ]; then
 			echo "$family $minor: $count versions"
 			summary+="$minor: $count versions"$'\n'
