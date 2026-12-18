@@ -101,7 +101,7 @@ func Write(ctx context.Context, cfg *rules.Config, dir string, opts Options) (Pl
 		delete(digests, ref)
 	}
 	setDigests(entries.all, digests)
-	if err := checkUnchanged(published, entries.all); err != nil {
+	if err := checkUnchanged(published, entries.all, entries.legacy); err != nil {
 		return Plan{}, err
 	}
 	if err := errors.Join(

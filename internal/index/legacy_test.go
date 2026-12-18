@@ -166,6 +166,46 @@ func TestWriteLegacyWithItsArchiveListed(t *testing.T) {
 	})
 }
 
+func TestWriteLegacyGetsItsArchiveURL(t *testing.T) {
+	archiveSum := digestOf([]byte("archive"))
+	dir := legacyRepo(t, map[string]string{
+		"legacy/fleet/" + legacyVersion + ".yaml": legacyText(legacyVersion, archiveSum, legacyURL),
+		legacyArchive: "archive",
+	})
+	cfg := loadRules(t)
+	_, err := Write(context.Background(), cfg, dir, Options{Registry: testRegistry, Pull: (&fakePull{}).pull})
+	require.NoError(t, err)
+	before := readFile(t, filepath.Join(dir, "index.yaml"))
+	require.NotContains(t, before, legacyArchive+"\n", "the published line has the registry only")
+
+	// What the migration does: the entry lists its archive too.
+	writeFiles(t, dir, map[string]string{"legacy/fleet/" + legacyVersion + ".yaml": legacyBothText(legacyVersion, archiveSum)})
+
+	plan, err := Write(context.Background(), cfg, dir, Options{Registry: testRegistry, Pull: (&fakePull{}).pull})
+
+	require.NoError(t, err)
+	require.Equal(t, Plan{}, plan, "it is not a version to add: it is published")
+	after := readFile(t, filepath.Join(dir, "index.yaml"))
+	require.Contains(t, after, "    urls:\n    - "+legacyArchive+"\n    - "+legacyURL+"\n")
+	require.Equal(t, strings.Replace(before, "    - "+legacyURL+"\n", "    - "+legacyArchive+"\n    - "+legacyURL+"\n", 1), after, "and that is the only change")
+
+	t.Run("a second run changes nothing", func(t *testing.T) {
+		_, err := Write(context.Background(), cfg, dir, Options{Registry: testRegistry, Pull: (&fakePull{}).pull})
+
+		require.NoError(t, err)
+		require.Equal(t, after, readFile(t, filepath.Join(dir, "index.yaml")))
+	})
+
+	t.Run("anything else changed with it is refused", func(t *testing.T) {
+		changed := strings.Replace(legacyBothText(legacyVersion, archiveSum), "Fleet Controller", "Another description", 1)
+		writeFiles(t, dir, map[string]string{"legacy/fleet/" + legacyVersion + ".yaml": changed})
+
+		_, err := Write(context.Background(), cfg, dir, Options{Registry: testRegistry, Pull: (&fakePull{}).pull})
+
+		require.ErrorContains(t, err, "its entry no longer matches it: a published version never changes")
+	})
+}
+
 func TestWriteLegacyDryRun(t *testing.T) {
 	dir := legacyRepo(t, map[string]string{
 		"legacy/fleet/" + legacyVersion + ".yaml": legacyText(legacyVersion, legacyDigest, legacyURL),
