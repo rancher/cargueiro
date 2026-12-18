@@ -20,7 +20,7 @@ func TestWriteArchives(t *testing.T) {
 
 	require.NoError(t, err)
 	for ref, want := range archives {
-		got, err := os.ReadFile(filepath.Join(dir, archiveName(ref)))
+		got, err := os.ReadFile(filepath.Join(dir, ArchiveName(ref)))
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 	}

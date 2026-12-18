@@ -15,9 +15,9 @@ import (
 	repo "helm.sh/helm/v4/pkg/repo/v1"
 )
 
-// archiveName returns where the archive of a version is, inside the charts
+// ArchiveName returns where the archive of a version is, inside the charts
 // repository: assets/<chart>/<chart>-<version>.tgz.
-func archiveName(ref Ref) string {
+func ArchiveName(ref Ref) string {
 	return path.Join(AssetsDir, ref.Chart, ref.Chart+"-"+ref.Version+archiveSuffix)
 }
 
@@ -26,7 +26,7 @@ func archiveName(ref Ref) string {
 func archiveDigests(dir string, all *repo.IndexFile) (map[Ref]string, error) {
 	digests := make(map[Ref]string)
 	for ref := range versionsByRef(all) {
-		sum, err := fileDigest(filepath.Join(dir, archiveName(ref)))
+		sum, err := fileDigest(filepath.Join(dir, ArchiveName(ref)))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -89,7 +89,7 @@ func checkArchivesUnchanged(published *repo.IndexFile, digests map[Ref]string) e
 			continue
 		}
 		problems = append(problems, fmt.Errorf("%s %s: %s has changed since it was published: index.yaml has the digest %s and the file has %s. A published archive is never allowed to change",
-			ref.Chart, ref.Version, archiveName(ref), byRef[ref].Digest, now))
+			ref.Chart, ref.Version, ArchiveName(ref), byRef[ref].Digest, now))
 	}
 	return errors.Join(problems...)
 }
