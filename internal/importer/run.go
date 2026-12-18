@@ -56,6 +56,10 @@ type looked struct {
 // cut off, is not copied again and not compared: the source is the one that was
 // checked.
 //
+// A version that is in legacy/ already but is not complete, which is in Plan.Archive,
+// gets its archive copied and the path of it put first in its entry. That needs no
+// registry, and the entry is the last thing done for it too.
+//
 // The three digests that must be the same are the sha256 of the archive in the
 // source, the digest of the index of the source, and the digest of the chart in
 // the registry. The first two are checked by MakePlan and the last one here.
@@ -64,8 +68,7 @@ func Run(ctx context.Context, cfg *rules.Config, opts Options, family, minor str
 	if err != nil {
 		return err
 	}
-	// plan.Archive is not done here yet.
-	if len(plan.Import) == 0 {
+	if len(plan.Import) == 0 && len(plan.Archive) == 0 {
 		return say(report, "nothing to import\n")
 	}
 
@@ -88,6 +91,14 @@ func Run(ctx context.Context, cfg *rules.Config, opts Options, family, minor str
 			return err
 		}
 		if err := say(report, "%s %s %s\n", done, item.Chart, item.Entry.Version); err != nil {
+			return err
+		}
+	}
+	for _, item := range plan.Archive {
+		if err := backfill(opts.Repo, item); err != nil {
+			return err
+		}
+		if err := say(report, "archived %s %s\n", item.Chart, item.Entry.Version); err != nil {
 			return err
 		}
 	}

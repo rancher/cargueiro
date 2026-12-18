@@ -63,6 +63,39 @@ func WriteNewFile(path string, data []byte) error {
 	return nil
 }
 
+// ReplaceFile replaces the file at path with data, through a temporary file in the same
+// folder, so that the file is the old one or the new one and never half of either. The
+// file must exist, and it keeps its permissions. It is for the rare file that is allowed
+// to change: WriteNewFile is for everything else.
+func ReplaceFile(path string, data []byte) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".replace-*")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Chmod(tmp.Name(), info.Mode().Perm())
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		return errors.Join(err, IgnoreMissing(os.Remove(tmp.Name())))
+	}
+	return nil
+}
+
 // IgnoreMissing returns err, unless it says that something was not there.
 func IgnoreMissing(err error) error {
 	if errors.Is(err, fs.ErrNotExist) {

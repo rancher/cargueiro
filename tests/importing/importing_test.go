@@ -244,6 +244,41 @@ func TestImportAdoptsWhatWasPushedByARunThatWasCutOff(t *testing.T) {
 	require.Contains(t, readFile(t, filepath.Join(repoDir, "legacy", "fleet", "110.0.3+up0.16.3.yaml")), "@"+before)
 }
 
+func TestImportBackfillsTheArchivesOfWhatWasImportedBefore(t *testing.T) {
+	source := oldSystem(t, map[string][]string{"fleet": {"110.0.3+up0.16.3", "110.0.4+up0.16.4"}}, nil)
+	registry := newRegistryPath(t)
+	fresh := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(fresh, "entries"), 0o750))
+	require.Zero(t, importForReal(t, source, fresh, registry).ExitCode)
+
+	// What an import wrote before the archives came back: the registry url only, and no archive.
+	repoDir := t.TempDir()
+	require.NoError(t, os.CopyFS(repoDir, os.DirFS(fresh)))
+	require.NoError(t, os.RemoveAll(filepath.Join(repoDir, "assets")))
+	for _, version := range []string{"110.0.3+up0.16.3", "110.0.4+up0.16.4"} {
+		path := filepath.Join(repoDir, "legacy", "fleet", version+".yaml")
+		write(t, path, strings.Replace(readFile(t, path), "- assets/fleet/fleet-"+version+".tgz\n", "", 1))
+	}
+
+	res := importForReal(t, source, repoDir, registry)
+
+	require.Zero(t, res.ExitCode, res.Stderr)
+	require.Equal(t, "archived fleet 110.0.4+up0.16.4\narchived fleet 110.0.3+up0.16.3\n", res.Stdout)
+	for _, version := range []string{"110.0.3+up0.16.3", "110.0.4+up0.16.4"} {
+		require.Equal(t, readFile(t, filepath.Join(fresh, "legacy", "fleet", version+".yaml")), readFile(t, filepath.Join(repoDir, "legacy", "fleet", version+".yaml")), "the entry is the one a new import writes")
+		require.Equal(t, readFile(t, filepath.Join(source, "assets", "fleet", "fleet-"+version+".tgz")), readFile(t, filepath.Join(repoDir, "assets", "fleet", "fleet-"+version+".tgz")))
+	}
+
+	t.Run("index accepts it, and a second run has nothing to do", func(t *testing.T) {
+		res := harness.Cargueiro(t, t.TempDir(), "index", "--repo", repoDir)
+		require.Zero(t, res.ExitCode, res.Stderr)
+
+		res = importForReal(t, source, repoDir, registry)
+		require.Zero(t, res.ExitCode, res.Stderr)
+		require.Equal(t, "nothing to import\n", res.Stdout)
+	})
+}
+
 func TestImportRefusesATagThatHasOtherContent(t *testing.T) {
 	registry := newRegistryPath(t)
 	first := oldSystem(t, map[string][]string{"fleet": {"110.0.3+up0.16.3"}}, nil)
