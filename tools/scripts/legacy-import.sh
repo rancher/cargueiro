@@ -12,7 +12,7 @@
 # For each family of rules.yaml that is released from rancher-charts, and for each
 # Rancher minor of the old system in it (2.10 to 2.15), it runs `cargueiro import`,
 # which pushes what the registry does not have and writes legacy/<chart>/<version>.yaml.
-# When a family got anything, it commits legacy/ and assets/logos/ as
+# When a family got anything, it commits legacy/ and assets/ as
 # "legacy: import <family>". After the last family it runs `cargueiro index`, which
 # needs no registry for legacy versions, and commits index.yaml. Then it checks that
 # nothing is left to import.
