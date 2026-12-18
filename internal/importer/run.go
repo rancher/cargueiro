@@ -61,6 +61,7 @@ func Run(ctx context.Context, cfg *rules.Config, opts Options, family, minor str
 	if err != nil {
 		return err
 	}
+	// plan.Archive is not done here yet.
 	if len(plan.Import) == 0 {
 		return say(report, "nothing to import\n")
 	}

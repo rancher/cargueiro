@@ -54,6 +54,10 @@ type Plan struct {
 	// Import are the versions that are not in legacy/ yet, by chart in the order of
 	// the family and newest first.
 	Import []Item
+	// Archive are the versions that are in legacy/ already but are not complete: the
+	// archive is not in assets/ or the entry does not list it first. They need no
+	// registry, and they come in the order of Import.
+	Archive []Item
 	// Logos are the logos of those versions that the source has and the repository
 	// does not, sorted by name. A logo the repository has is never replaced.
 	Logos []Logo
@@ -62,15 +66,19 @@ type Plan struct {
 	MissingLogos []string
 }
 
-// Report says what the plan does, one line each: the versions to import, the logos
-// to copy and the logos that are missing, or that there is nothing to do.
+// Report says what the plan does, one line each: the versions to import, the ones
+// that are only missing their archive, the logos to copy and the logos that are
+// missing, or that there is nothing to do.
 func (p Plan) Report() string {
-	if len(p.Import) == 0 {
+	if len(p.Import) == 0 && len(p.Archive) == 0 {
 		return "nothing to import\n"
 	}
 	var report strings.Builder
 	for _, item := range p.Import {
 		fmt.Fprintf(&report, "import %s %s\n", item.Chart, item.Entry.Version)
+	}
+	for _, item := range p.Archive {
+		fmt.Fprintf(&report, "archive %s %s\n", item.Chart, item.Entry.Version)
 	}
 	for _, logo := range p.Logos {
 		fmt.Fprintf(&report, "copy logo %s\n", logo.Name)
@@ -82,8 +90,10 @@ func (p Plan) Report() string {
 }
 
 // MakePlan works out what importing the versions of family for the Rancher minor
-// would do. A version that is in legacy/ already is left alone, because it was
-// imported before and a legacy entry never changes.
+// would do. A version that is in legacy/ already was imported before, so it is not
+// imported again: it is left alone when it is complete, which is when its archive is
+// in assets/ and its entry lists the path of the archive first, and otherwise it is
+// in Plan.Archive.
 //
 // It fails, naming every version at fault, when a version is also an entry of the
 // new system, or when its archive in the source is not there or is not the one the
@@ -115,12 +125,24 @@ func MakePlan(cfg *rules.Config, opts Options, family, minor string) (Plan, erro
 	var problems []error
 	for _, c := range candidates {
 		ref := index.Ref{Chart: c.Chart, Version: c.Entry.Version}
-		if _, done := imported[ref]; done {
-			continue
+		_, done := imported[ref]
+		if done {
+			complete, err := isComplete(opts.Repo, ref)
+			if err != nil {
+				problems = append(problems, err)
+				continue
+			}
+			if complete {
+				continue
+			}
 		}
 		item, err := makeItem(cfg, opts, c)
 		if err != nil {
 			problems = append(problems, err)
+			continue
+		}
+		if done {
+			plan.Archive = append(plan.Archive, item)
 			continue
 		}
 		plan.Import = append(plan.Import, item)
@@ -133,6 +155,20 @@ func MakePlan(cfg *rules.Config, opts Options, family, minor string) (Plan, erro
 		return Plan{}, err
 	}
 	return plan, nil
+}
+
+// isComplete says whether a version that is in legacy/ has what the migration gives
+// it: its archive in assets/ and the path of it as the first url of its entry.
+func isComplete(repoDir string, ref index.Ref) (bool, error) {
+	legacy, err := index.ReadLegacyVersion(repoDir, ref)
+	if err != nil {
+		return false, err
+	}
+	archived, err := hasArchive(repoDir, ref)
+	if err != nil {
+		return false, err
+	}
+	return archived && legacy.HasArchiveURL(), nil
 }
 
 // logoName returns the name of the logo an icon points to, when it is one that is
