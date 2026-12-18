@@ -242,7 +242,11 @@ func makeItem(cfg *rules.Config, opts Options, ref index.Ref) (Item, error) {
 	if err != nil {
 		return Item{}, fmt.Errorf("%s: %w", name, err)
 	}
-	source, manifestDigest, err := pinnedManifest(chartVersion)
+	registryURL, err := legacyRegistryURL(chartVersion, ref)
+	if err != nil {
+		return Item{}, fmt.Errorf("%s: %w", name, err)
+	}
+	source, manifestDigest, err := pinnedManifestOf(registryURL)
 	if err != nil {
 		return Item{}, fmt.Errorf("%s: %w", name, err)
 	}
@@ -255,7 +259,7 @@ func makeItem(cfg *rules.Config, opts Options, ref index.Ref) (Item, error) {
 	if err != nil {
 		return Item{}, fmt.Errorf("%s: %w", name, err)
 	}
-	destination, err := oci.ParseChartRef(repository + ":" + tagOf(chartVersion))
+	destination, err := oci.ParseChartRef(repository + ":" + tagOfURL(registryURL))
 	if err != nil {
 		return Item{}, fmt.Errorf("%s: %w", name, err)
 	}
@@ -278,27 +282,53 @@ func readLegacyEntry(dir string, ref index.Ref) (*repo.ChartVersion, error) {
 	return &entry, nil
 }
 
-// pinnedManifest returns where the chart of a legacy entry is in the registry and the
+// legacyRegistryURL returns the URL of the registry of a legacy entry. A legacy entry
+// has the URL of the registry only, as it was imported, or the path of the archive of
+// its version first and then the URL of the registry. Nothing else is a legacy entry.
+func legacyRegistryURL(entry *repo.ChartVersion, ref index.Ref) (string, error) {
+	switch len(entry.URLs) {
+	case 1:
+		return entry.URLs[0], nil
+	case 2:
+		if want := index.ArchiveName(ref); entry.URLs[0] != want {
+			return "", fmt.Errorf("the entry has the first url %q, and it must be the path of the archive, %s", entry.URLs[0], want)
+		}
+		return entry.URLs[1], nil
+	}
+	return "", fmt.Errorf("the entry has %d urls, and it must have one or two", len(entry.URLs))
+}
+
+// pinnedManifest returns where the chart of an entry is in the registry and the
 // digest of its manifest, from its only URL: oci://host/path/chart:tag@sha256:<hex>.
 func pinnedManifest(entry *repo.ChartVersion) (oci.ChartRepo, string, error) {
 	if len(entry.URLs) != 1 {
 		return oci.ChartRepo{}, "", fmt.Errorf("the entry has %d urls, and it must have one", len(entry.URLs))
 	}
-	address, manifestDigest, pinned := strings.Cut(entry.URLs[0], "@")
+	return pinnedManifestOf(entry.URLs[0])
+}
+
+// pinnedManifestOf is pinnedManifest for the URL of the registry itself.
+func pinnedManifestOf(url string) (oci.ChartRepo, string, error) {
+	address, manifestDigest, pinned := strings.Cut(url, "@")
 	if !pinned || !strings.HasPrefix(manifestDigest, "sha256:") {
-		return oci.ChartRepo{}, "", fmt.Errorf("the url %q does not pin a manifest by its sha256 digest", entry.URLs[0])
+		return oci.ChartRepo{}, "", fmt.Errorf("the url %q does not pin a manifest by its sha256 digest", url)
 	}
 	ref, err := oci.ParseChartRef(address)
 	if err != nil {
-		return oci.ChartRepo{}, "", fmt.Errorf("the url %q: %w", entry.URLs[0], err)
+		return oci.ChartRepo{}, "", fmt.Errorf("the url %q: %w", url, err)
 	}
 	return oci.ChartRepo{Host: ref.Host, Repository: ref.Repository}, manifestDigest, nil
 }
 
-// tagOf returns the tag the entry of a legacy version has in the registry, which its
+// tagOf returns the tag the entry of a version has in the registry, which its only
 // url says.
 func tagOf(entry *repo.ChartVersion) string {
-	address, _, _ := strings.Cut(entry.URLs[0], "@")
+	return tagOfURL(entry.URLs[0])
+}
+
+// tagOfURL returns the tag of the URL of the registry.
+func tagOfURL(url string) string {
+	address, _, _ := strings.Cut(url, "@")
 	ref, err := oci.ParseChartRef(address)
 	if err != nil {
 		return ""

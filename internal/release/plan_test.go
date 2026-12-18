@@ -143,11 +143,32 @@ func TestMakePlanFails(t *testing.T) {
 			wantErr: "does not pin a manifest by its sha256 digest",
 		},
 		{
-			name: "the entry has two urls",
+			name: "the entry has two urls and the first is not the archive of the version",
 			setup: func(t *testing.T, staging, _ string) {
 				writeLegacy(t, staging, "fleet", "110.0.3+up0.16.3", "", legacyURL("fleet", "a", "sha256:a"), legacyURL("fleet", "b", "sha256:b"))
 			},
-			wantErr: "the entry has 2 urls, and it must have one",
+			wantErr: "must be the path of the archive, assets/fleet/fleet-110.0.3+up0.16.3.tgz",
+		},
+		{
+			name: "the entry lists the archive of another version",
+			setup: func(t *testing.T, staging, _ string) {
+				writeLegacy(t, staging, "fleet", "110.0.3+up0.16.3", "", "assets/fleet/fleet-110.0.2+up0.16.2.tgz", legacyURL("fleet", "110.0.3_up0.16.3", "sha256:bbb"))
+			},
+			wantErr: "must be the path of the archive, assets/fleet/fleet-110.0.3+up0.16.3.tgz",
+		},
+		{
+			name: "the entry has three urls",
+			setup: func(t *testing.T, staging, _ string) {
+				writeLegacy(t, staging, "fleet", "110.0.3+up0.16.3", "", "a", "b", "c")
+			},
+			wantErr: "the entry has 3 urls, and it must have one or two",
+		},
+		{
+			name: "the entry has no url",
+			setup: func(t *testing.T, staging, _ string) {
+				writeLegacy(t, staging, "fleet", "110.0.3+up0.16.3", "")
+			},
+			wantErr: "the entry has 0 urls, and it must have one or two",
 		},
 		{
 			name: "the entry is of another version",
@@ -247,4 +268,18 @@ func TestMakePlanFamilies(t *testing.T) {
 
 		require.ErrorContains(t, err, `family "not-a-family" is not listed in the rules file`)
 	})
+}
+
+func TestMakePlanOfAnEntryThatListsItsArchive(t *testing.T) {
+	staging, production := t.TempDir(), t.TempDir()
+	writeLegacy(t, staging, "fleet", "110.0.3+up0.16.3", "", "assets/fleet/fleet-110.0.3+up0.16.3.tgz", legacyURL("fleet", "110.0.3_up0.16.3", "sha256:bbb"))
+
+	plan, err := MakePlan(loadRules(t), Options{From: staging, Repo: production})
+
+	require.NoError(t, err)
+	require.Len(t, plan.Release, 1)
+	item := plan.Release[0]
+	require.Equal(t, "sha256:bbb", item.ManifestDigest, "the manifest is the one of the registry url")
+	require.Equal(t, stagingHost+"/fleet", item.Source.Host+"/"+item.Source.Repository)
+	require.Equal(t, "110.0.3_up0.16.3", item.Destination.Tag)
 }

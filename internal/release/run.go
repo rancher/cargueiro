@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"sigs.k8s.io/yaml"
@@ -245,7 +246,8 @@ func releaseSignatures(ctx context.Context, image Image, digest string, reg Regi
 // the item, and never replaces a file. The URL of the entry points to the manifest in the
 // production registry. A new version is written from the bytes of the staging entry with
 // only the URL changed, and a legacy one from its entry, which is the entry of the old
-// index.
+// index: the URL of the registry is the last, and the path of the archive that may be
+// before it stays.
 func writeEntry(repoDir string, item Item) error {
 	url := "oci://" + item.Destination.String() + "@" + item.ManifestDigest
 	var data []byte
@@ -257,7 +259,7 @@ func writeEntry(repoDir string, item Item) error {
 		data = []byte(strings.Replace(string(item.Raw), old, url, 1))
 	} else {
 		entry := *item.Entry
-		entry.URLs = []string{url}
+		entry.URLs = append(slices.Clone(item.Entry.URLs[:len(item.Entry.URLs)-1]), url)
 		var err error
 		if data, err = yaml.Marshal(&entry); err != nil {
 			return fmt.Errorf("%s %s: %w", item.Chart, item.Entry.Version, err)

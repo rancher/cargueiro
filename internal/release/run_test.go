@@ -167,6 +167,24 @@ func TestRunCopiesAndWritesTheEntryLast(t *testing.T) {
 	require.Equal(t, "abc", entry.Digest, "the rest of the entry is the one of staging")
 }
 
+func TestRunKeepsTheArchiveUrlOfAnEntryThatListsIt(t *testing.T) {
+	const version = "110.0.3+up0.16.3"
+	staging, production := t.TempDir(), t.TempDir()
+	writeLegacy(t, staging, "fleet", version, "", "assets/fleet/fleet-"+version+".tgz", legacyURL("fleet", "110.0.3_up0.16.3", "sha256:bbb"))
+	opts := Options{From: staging, Repo: production}
+	plan, err := MakePlan(loadRules(t), opts)
+	require.NoError(t, err)
+
+	_, err = Run(context.Background(), opts, plan, newFakeRegistry(), &bytes.Buffer{})
+
+	require.NoError(t, err)
+	entry := entryOf(t, production, version)
+	require.Equal(t, []string{
+		"assets/fleet/fleet-" + version + ".tgz",
+		"oci://registry.suse.com/rancher/catalog/fleet:110.0.3_up0.16.3@sha256:bbb",
+	}, entry.URLs, "the path of the archive stays first, and the registry is the one of production")
+}
+
 func TestRunSecondRunHasNothingToDo(t *testing.T) {
 	opts, plan := stage(t, "110.0.3+up0.16.3")
 	reg := newFakeRegistry()
