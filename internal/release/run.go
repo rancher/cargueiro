@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"sigs.k8s.io/yaml"
@@ -36,6 +37,8 @@ type Result struct {
 	// Released are the versions that were copied, and Adopted the ones that the
 	// production registry had with the same manifest already.
 	Released, Adopted []Item
+	// Archived are the versions production had an entry for that were given their archive.
+	Archived []Item
 	// Failed are the versions that could not be released, and Conflicts the ones
 	// whose tag holds other content in production.
 	Failed    []Failure
@@ -71,6 +74,9 @@ func (r Result) imagesLine() string {
 func (r Result) Summary() string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "released %d versions, adopted %d", len(r.Released), len(r.Adopted))
+	if len(r.Archived) > 0 {
+		fmt.Fprintf(&out, ", archived %d", len(r.Archived))
+	}
 	if r.Done() {
 		return out.String() + r.imagesLine() + "\n"
 	}
@@ -127,7 +133,34 @@ func Run(ctx context.Context, opts Options, plan Plan, reg Registry, report io.W
 			return result, err
 		}
 	}
+	for _, item := range plan.Archive {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		line := archiveVersion(opts.Repo, item, &result)
+		if err := say(report, "%s\n", line); err != nil {
+			return result, err
+		}
+	}
 	return result, nil
+}
+
+// archiveVersion gives a version that production has an entry for its archive and puts the
+// path of it first in the entry, which is the last thing done. It needs no registry. It
+// records what happened in result and returns the line that says it.
+func archiveVersion(repoDir string, item Item, result *Result) string {
+	name := fmt.Sprintf("%s %s", item.Chart, item.Entry.Version)
+	ref := index.Ref{Chart: item.Chart, Version: item.Entry.Version}
+	if err := index.CopyArchive(item.Archive, repoDir, ref); err != nil {
+		result.Failed = append(result.Failed, Failure{Item: item, Err: err})
+		return fmt.Sprintf("failed %s: %v", name, err)
+	}
+	if err := index.AddArchiveURL(repoDir, ref); err != nil {
+		result.Failed = append(result.Failed, Failure{Item: item, Err: err})
+		return fmt.Sprintf("failed %s: %v", name, err)
+	}
+	result.Archived = append(result.Archived, item)
+	return "archived " + name
 }
 
 // releaseVersion releases a version, records what happened in result and returns the
@@ -172,6 +205,11 @@ func releaseVersion(ctx context.Context, repoDir string, item Item, reg Registry
 	}
 	if info.ManifestDigest != item.ManifestDigest {
 		return fail(fmt.Errorf("%s has the manifest %s after the copy, and staging has %s", item.Destination, info.ManifestDigest, item.ManifestDigest))
+	}
+	if item.Archive != "" {
+		if err := index.CopyArchive(item.Archive, repoDir, index.Ref{Chart: item.Chart, Version: item.Entry.Version}); err != nil {
+			return fail(err)
+		}
 	}
 	if err := writeEntry(repoDir, item); err != nil {
 		return fail(err)
@@ -245,7 +283,8 @@ func releaseSignatures(ctx context.Context, image Image, digest string, reg Regi
 // the item, and never replaces a file. The URL of the entry points to the manifest in the
 // production registry. A new version is written from the bytes of the staging entry with
 // only the URL changed, and a legacy one from its entry, which is the entry of the old
-// index.
+// index: the URL of the registry is the last, and the path of the archive that may be
+// before it stays.
 func writeEntry(repoDir string, item Item) error {
 	url := "oci://" + item.Destination.String() + "@" + item.ManifestDigest
 	var data []byte
@@ -257,7 +296,7 @@ func writeEntry(repoDir string, item Item) error {
 		data = []byte(strings.Replace(string(item.Raw), old, url, 1))
 	} else {
 		entry := *item.Entry
-		entry.URLs = []string{url}
+		entry.URLs = append(slices.Clone(item.Entry.URLs[:len(item.Entry.URLs)-1]), url)
 		var err error
 		if data, err = yaml.Marshal(&entry); err != nil {
 			return fmt.Errorf("%s %s: %w", item.Chart, item.Entry.Version, err)

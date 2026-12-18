@@ -49,9 +49,16 @@ type looked struct {
 // have the tag with other content. A tag that has the archive is adopted and not
 // pushed again, so a run that was cut off after a push finds it where it left
 // it. Then the logos are copied, and each version is pushed, if it was not there,
-// checked in the registry, and only then written to legacy/: the entry is the
-// last thing done for a version, so a run that stops anywhere is run again to
-// finish, and what is in legacy/ is complete.
+// checked in the registry, its archive is copied from the source into assets/, and
+// only then is the entry written to legacy/: the entry is the last thing done for a
+// version, so a run that stops anywhere is run again to finish, and what is in
+// legacy/ is complete. An archive that is in assets/ already, from a run that was
+// cut off, is not copied again and not compared: the source is the one that was
+// checked.
+//
+// A version that is in legacy/ already but is not complete, which is in Plan.Archive,
+// gets its archive copied and the path of it put first in its entry. That needs no
+// registry, and the entry is the last thing done for it too.
 //
 // The three digests that must be the same are the sha256 of the archive in the
 // source, the digest of the index of the source, and the digest of the chart in
@@ -61,7 +68,7 @@ func Run(ctx context.Context, cfg *rules.Config, opts Options, family, minor str
 	if err != nil {
 		return err
 	}
-	if len(plan.Import) == 0 {
+	if len(plan.Import) == 0 && len(plan.Archive) == 0 {
 		return say(report, "nothing to import\n")
 	}
 
@@ -84,6 +91,14 @@ func Run(ctx context.Context, cfg *rules.Config, opts Options, family, minor str
 			return err
 		}
 		if err := say(report, "%s %s %s\n", done, item.Chart, item.Entry.Version); err != nil {
+			return err
+		}
+	}
+	for _, item := range plan.Archive {
+		if err := backfill(opts.Repo, item); err != nil {
+			return err
+		}
+		if err := say(report, "archived %s %s\n", item.Chart, item.Entry.Version); err != nil {
 			return err
 		}
 	}
@@ -149,6 +164,9 @@ func importVersion(ctx context.Context, repoDir string, item Item, seen looked, 
 	if info.ChartDigest != wantDigest(item) {
 		return "", fmt.Errorf("%s: the chart in the registry has the digest %s, but the archive has %s", item.Reference, info.ChartDigest, wantDigest(item))
 	}
+	if err := index.CopyArchive(item.Archive, repoDir, index.Ref{Chart: item.Chart, Version: item.Entry.Version}); err != nil {
+		return "", err
+	}
 	if err := writeEntry(repoDir, item, info.ManifestDigest); err != nil {
 		return "", err
 	}
@@ -156,11 +174,15 @@ func importVersion(ctx context.Context, repoDir string, item Item, seen looked, 
 }
 
 // writeEntry writes the legacy entry of a version: the entry of the index of the
-// source, as it is, with the URL that points to the manifest in the registry. It
-// never replaces a file.
+// source, as it is, with two URLs: the path of its archive in assets/, as the old
+// index had it, and the one that points to the manifest in the registry. It never
+// replaces a file.
 func writeEntry(repoDir string, item Item, manifestDigest string) error {
 	entry := *item.Entry
-	entry.URLs = []string{"oci://" + item.Reference + "@" + manifestDigest}
+	entry.URLs = []string{
+		index.ArchiveName(index.Ref{Chart: item.Chart, Version: item.Entry.Version}),
+		"oci://" + item.Reference + "@" + manifestDigest,
+	}
 	data, err := yaml.Marshal(&entry)
 	if err != nil {
 		return fmt.Errorf("%s %s: %w", item.Chart, item.Entry.Version, err)

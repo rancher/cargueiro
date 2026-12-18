@@ -82,11 +82,13 @@ func readVersion(ctx context.Context, snap *snapshot, v published, opts Options,
 }
 
 // pinnedDigest returns the digest that the url of the version pins, or "" when
-// it has no single url with one.
+// it has no single url with one. A legacy version has two urls, and the registry is
+// the last.
 func pinnedDigest(v published) string {
-	if len(v.entry.URLs) != 1 {
+	urls := v.entry.URLs
+	if len(urls) != 1 && (!v.legacy || len(urls) != 2) {
 		return ""
 	}
-	_, pinned, _ := strings.Cut(v.entry.URLs[0], "@")
+	_, pinned, _ := strings.Cut(urls[len(urls)-1], "@")
 	return pinned
 }

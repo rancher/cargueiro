@@ -31,6 +31,16 @@ func fleetVersion(version, pinned, archive string) string {
 		"\n    urls:\n    - oci://stgregistry.suse.com/rancher/catalog/fleet:" + tag + "@" + pinned + "\n"
 }
 
+// fleetLegacyVersion is a legacy version of the fleet chart in an index.yaml: the
+// path of its archive first, and then what fleetVersion has.
+func fleetLegacyVersion(version, pinned, archive string) string {
+	tag := strings.ReplaceAll(version, "+", "_")
+	return "  - apiVersion: v2\n    name: fleet\n    version: " + version +
+		"\n    digest: " + archive +
+		"\n    urls:\n    - assets/fleet/fleet-" + version +
+		".tgz\n    - oci://stgregistry.suse.com/rancher/catalog/fleet:" + tag + "@" + pinned + "\n"
+}
+
 // fleetIndex is an index.yaml with the versions of the fleet chart given.
 func fleetIndex(versions ...string) string {
 	return "apiVersion: v1\nentries:\n  fleet:\n" + strings.Join(versions, "")
@@ -178,7 +188,7 @@ func TestRunAuditsTheLegacyVersionsWhenAskedTo(t *testing.T) {
 	dir := writeIndex(t, fleetIndex(
 		fleetVersion("111.0.3+up0.17.3", manifestA, archiveC),
 		// A legacy version whose tag holds another manifest than its url pins.
-		fleetVersion(legacyVersion, manifestB, archiveC),
+		fleetLegacyVersion(legacyVersion, manifestB, archiveC),
 	))
 	writeLegacy(t, dir, "fleet/"+legacyVersion+".yaml")
 
@@ -194,13 +204,40 @@ func TestRunAuditsTheLegacyVersionsWhenAskedTo(t *testing.T) {
 		good := &registryStub{tags: map[string]oci.ManifestInfo{
 			"stgregistry.suse.com/rancher/catalog/fleet:110.0.3_up0.16.3": {ManifestDigest: manifestB, ChartDigest: "sha256:" + archiveD},
 		}}
-		dir := writeIndex(t, fleetIndex(fleetVersion(legacyVersion, manifestB, archiveD)))
+		dir := writeIndex(t, fleetIndex(fleetLegacyVersion(legacyVersion, manifestB, archiveD)))
 		writeLegacy(t, dir, "fleet/"+legacyVersion+".yaml")
 
 		report := run(t, Options{Dir: dir, Fetch: good.fetch, Legacy: true})
 
 		require.True(t, report.Valid(), report)
 		require.Len(t, good.requests, 1)
+	})
+
+	t.Run("a legacy version that lists only the registry fails the urls", func(t *testing.T) {
+		good := &registryStub{tags: map[string]oci.ManifestInfo{
+			"stgregistry.suse.com/rancher/catalog/fleet:110.0.3_up0.16.3": {ManifestDigest: manifestB, ChartDigest: "sha256:" + archiveD},
+		}}
+		dir := writeIndex(t, fleetIndex(fleetVersion(legacyVersion, manifestB, archiveD)))
+		writeLegacy(t, dir, "fleet/"+legacyVersion+".yaml")
+
+		report := run(t, Options{Dir: dir, Fetch: good.fetch, Legacy: true})
+
+		require.False(t, report.Valid())
+		require.Contains(t, report[0].Error, "fleet "+legacyVersion+" is a legacy version and has 1 urls: it must have two")
+		require.Equal(t, "no-error", report[1].Error, "the registry is still read, and agrees")
+	})
+
+	t.Run("a version that is not legacy cannot list an archive", func(t *testing.T) {
+		good := &registryStub{tags: map[string]oci.ManifestInfo{
+			"stgregistry.suse.com/rancher/catalog/fleet:110.0.3_up0.16.3": {ManifestDigest: manifestB, ChartDigest: "sha256:" + archiveD},
+		}}
+		dir := writeIndex(t, fleetIndex(fleetLegacyVersion(legacyVersion, manifestB, archiveD)))
+
+		report := run(t, Options{Dir: dir, Fetch: good.fetch, Legacy: true})
+
+		require.False(t, report.Valid())
+		require.Contains(t, report[0].Error, "fleet "+legacyVersion+" has 2 urls: it must have exactly one")
+		require.Contains(t, report[1].Error, "its url pins no digest to compare with")
 	})
 }
 

@@ -77,6 +77,9 @@ type Options struct {
 type published struct {
 	chart string
 	entry *repo.ChartVersion
+	// legacy says the version is one of the old system, from legacy/. Its urls are
+	// the path of its archive and then the registry.
+	legacy bool
 }
 
 // snapshot is everything the checks compare: it is read before the first check
@@ -147,15 +150,13 @@ func read(cfg *rules.Config, opts Options) (*snapshot, error) {
 	// The versions of the old system were imported as they were published, and
 	// the import checks them when it writes them, so they are left out unless the
 	// audit is asked for them.
-	imported := make(map[index.Ref]struct{})
-	if !opts.Legacy {
-		legacy, err := index.LegacyRefs(opts.Dir)
-		if err != nil {
-			return nil, err
-		}
-		for _, ref := range legacy {
-			imported[ref] = struct{}{}
-		}
+	legacy, err := index.LegacyRefs(opts.Dir)
+	if err != nil {
+		return nil, err
+	}
+	imported := make(map[index.Ref]struct{}, len(legacy))
+	for _, ref := range legacy {
+		imported[ref] = struct{}{}
 	}
 
 	snap := &snapshot{cfg: cfg, registry: opts.Registry, production: opts.Production}
@@ -164,10 +165,11 @@ func read(cfg *rules.Config, opts Options) (*snapshot, error) {
 	}
 	for name, versions := range idx.Entries {
 		for _, v := range versions {
-			if _, isLegacy := imported[index.Ref{Chart: name, Version: v.Version}]; isLegacy {
+			_, isLegacy := imported[index.Ref{Chart: name, Version: v.Version}]
+			if isLegacy && !opts.Legacy {
 				continue
 			}
-			snap.versions = append(snap.versions, published{chart: name, entry: v})
+			snap.versions = append(snap.versions, published{chart: name, entry: v, legacy: isLegacy})
 		}
 	}
 	sort.Slice(snap.versions, func(i, j int) bool {

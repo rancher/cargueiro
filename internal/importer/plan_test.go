@@ -44,6 +44,25 @@ func writeSourceWithIcons(t *testing.T, versions map[string][]string, icons map[
 	return dir
 }
 
+// writeLegacyEntry writes the legacy entry of a version into the repository dir, as the
+// import wrote it: with the url of the registry, and with the path of the archive
+// first when archiveURL is set. archive says whether the archive is in assets/ too.
+func writeLegacyEntry(t *testing.T, repoDir, name, version string, archiveURL, archive bool) {
+	t.Helper()
+
+	urls := "\nurls:\n"
+	if archiveURL {
+		urls += "- assets/" + name + "/" + name + "-" + version + ".tgz\n"
+	}
+	urls += "- oci://stgregistry.suse.com/rancher/catalog/" + name + ":" + strings.ReplaceAll(version, "+", "_") +
+		"@sha256:1111111111111111111111111111111111111111111111111111111111111111\n"
+	entry := "apiVersion: v2\ndigest: " + strings.Repeat("a", 64) + "\nname: " + name + urls + "version: " + version + "\n"
+	writeFile(t, filepath.Join(repoDir, "legacy", name, version+".yaml"), entry)
+	if archive {
+		writeFile(t, filepath.Join(repoDir, "assets", name, name+"-"+version+".tgz"), "archive")
+	}
+}
+
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 
@@ -84,23 +103,150 @@ func TestMakePlan(t *testing.T) {
 	})
 
 	t.Run("a version that is in legacy/ already is left alone", func(t *testing.T) {
-		writeFile(t, filepath.Join(repoDir, "legacy", "fleet", "110.0.3+up0.16.3.yaml"), "x")
-		writeFile(t, filepath.Join(repoDir, "legacy", "fleet-crd", "110.0.3+up0.16.3.yaml"), "x")
+		writeLegacyEntry(t, repoDir, "fleet", "110.0.3+up0.16.3", true, true)
+		writeLegacyEntry(t, repoDir, "fleet-crd", "110.0.3+up0.16.3", true, true)
 
 		plan, err := MakePlan(cfg, Options{Source: source, Repo: repoDir}, "fleet", "2.15")
 
 		require.NoError(t, err)
 		require.Equal(t, []string{"fleet 110.0.4+up0.16.4"}, itemNames(plan))
+		require.Empty(t, plan.Archive)
 	})
 
 	t.Run("and when everything is there, there is nothing to import", func(t *testing.T) {
-		writeFile(t, filepath.Join(repoDir, "legacy", "fleet", "110.0.4+up0.16.4.yaml"), "x")
+		writeLegacyEntry(t, repoDir, "fleet", "110.0.4+up0.16.4", true, true)
 
 		plan, err := MakePlan(cfg, Options{Source: source, Repo: repoDir}, "fleet", "2.15")
 
 		require.NoError(t, err)
 		require.Empty(t, plan.Import)
+		require.Empty(t, plan.Archive)
 		require.Equal(t, "nothing to import\n", plan.Report())
+	})
+}
+
+func TestMakePlanOfVersionsThatAreNotComplete(t *testing.T) {
+	const (
+		one = "110.0.3+up0.16.3"
+		two = "110.0.4+up0.16.4"
+	)
+	source := writeSource(t, map[string][]string{"fleet": {one, two}, "fleet-crd": {one}})
+	cfg := loadRules(t)
+
+	tests := []struct {
+		name        string
+		prepare     func(t *testing.T, repoDir string)
+		wantImport  []string
+		wantArchive []string
+		wantReport  string
+	}{
+		{
+			name: "an imported version with no archive and no url for it",
+			prepare: func(t *testing.T, repoDir string) {
+				writeLegacyEntry(t, repoDir, "fleet", one, false, false)
+				writeLegacyEntry(t, repoDir, "fleet", two, true, true)
+				writeLegacyEntry(t, repoDir, "fleet-crd", one, true, true)
+			},
+			wantArchive: []string{"fleet " + one},
+			wantReport:  "archive fleet " + one + "\n",
+		},
+		{
+			name: "an archive that is there while the entry does not list it, as a run cut off leaves it",
+			prepare: func(t *testing.T, repoDir string) {
+				writeLegacyEntry(t, repoDir, "fleet", one, false, true)
+				writeLegacyEntry(t, repoDir, "fleet", two, true, true)
+				writeLegacyEntry(t, repoDir, "fleet-crd", one, true, true)
+			},
+			wantArchive: []string{"fleet " + one},
+			wantReport:  "archive fleet " + one + "\n",
+		},
+		{
+			name: "an entry that lists its archive while it is not there",
+			prepare: func(t *testing.T, repoDir string) {
+				writeLegacyEntry(t, repoDir, "fleet", one, true, false)
+				writeLegacyEntry(t, repoDir, "fleet", two, true, true)
+				writeLegacyEntry(t, repoDir, "fleet-crd", one, true, true)
+			},
+			wantArchive: []string{"fleet " + one},
+			wantReport:  "archive fleet " + one + "\n",
+		},
+		{
+			name: "versions to import and versions to complete, in the order of the family",
+			prepare: func(t *testing.T, repoDir string) {
+				writeLegacyEntry(t, repoDir, "fleet", one, false, false)
+				writeLegacyEntry(t, repoDir, "fleet-crd", one, false, false)
+			},
+			wantImport:  []string{"fleet " + two},
+			wantArchive: []string{"fleet " + one, "fleet-crd " + one},
+			wantReport:  "import fleet " + two + "\narchive fleet " + one + "\narchive fleet-crd " + one + "\n",
+		},
+		{
+			name: "everything complete",
+			prepare: func(t *testing.T, repoDir string) {
+				writeLegacyEntry(t, repoDir, "fleet", one, true, true)
+				writeLegacyEntry(t, repoDir, "fleet", two, true, true)
+				writeLegacyEntry(t, repoDir, "fleet-crd", one, true, true)
+			},
+			wantReport: "nothing to import\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repoDir := t.TempDir()
+			tt.prepare(t, repoDir)
+
+			plan, err := MakePlan(cfg, Options{Source: source, Repo: repoDir}, "fleet", "2.15")
+
+			require.NoError(t, err)
+			require.Len(t, plan.Import, len(tt.wantImport))
+			if len(tt.wantImport) > 0 {
+				require.Equal(t, tt.wantImport, itemNames(plan))
+			}
+			var names []string
+			for _, item := range plan.Archive {
+				names = append(names, item.Chart+" "+item.Entry.Version)
+				require.Equal(t, filepath.Join(source, "assets", item.Chart, item.Chart+"-"+item.Entry.Version+".tgz"), item.Archive, "from the source")
+			}
+			require.Equal(t, tt.wantArchive, names)
+			require.Equal(t, tt.wantReport, plan.Report())
+			for _, name := range []string{"fleet", "fleet-crd"} {
+				require.NoFileExists(t, filepath.Join(repoDir, "assets", "logos", name), "no logo is planned for them")
+			}
+		})
+	}
+
+	t.Run("an archive in the source that is not the one of its index is named", func(t *testing.T) {
+		repoDir := t.TempDir()
+		writeLegacyEntry(t, repoDir, "fleet", one, false, false)
+		writeLegacyEntry(t, repoDir, "fleet", two, true, true)
+		writeLegacyEntry(t, repoDir, "fleet-crd", one, true, true)
+		writeFile(t, filepath.Join(source, "assets", "fleet", "fleet-"+one+".tgz"), "changed")
+
+		_, err := MakePlan(cfg, Options{Source: source, Repo: repoDir}, "fleet", "2.15")
+
+		require.ErrorContains(t, err, "fleet "+one+": the archive")
+		require.ErrorContains(t, err, "but the index of the source says")
+	})
+
+	t.Run("an entry in legacy/ that is not valid is named", func(t *testing.T) {
+		repoDir := t.TempDir()
+		writeLegacyEntry(t, repoDir, "fleet", one, true, true)
+		writeLegacyEntry(t, repoDir, "fleet", two, true, true)
+		writeFile(t, filepath.Join(repoDir, "legacy", "fleet-crd", one+".yaml"), "x")
+
+		_, err := MakePlan(cfg, Options{Source: writeSource(t, map[string][]string{"fleet": {one, two}, "fleet-crd": {one}}), Repo: repoDir}, "fleet", "2.15")
+
+		require.ErrorContains(t, err, "legacy entry fleet-crd/"+one+".yaml")
+	})
+
+	t.Run("a path where the archive is that is not a file is named", func(t *testing.T) {
+		repoDir := t.TempDir()
+		writeLegacyEntry(t, repoDir, "fleet", one, true, false)
+		require.NoError(t, os.MkdirAll(filepath.Join(repoDir, "assets", "fleet", "fleet-"+one+".tgz"), 0o750))
+
+		_, err := MakePlan(cfg, Options{Source: source, Repo: repoDir}, "fleet", "2.15")
+
+		require.ErrorContains(t, err, "is not a regular file")
 	})
 }
 

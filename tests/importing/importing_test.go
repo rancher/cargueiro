@@ -101,7 +101,11 @@ func TestImportReportsWhatItWouldImportAndWritesNothing(t *testing.T) {
 func TestImportLeavesWhatIsInLegacyAlone(t *testing.T) {
 	source := oldSystem(t, map[string][]string{"fleet": {"110.0.3+up0.16.3"}}, nil)
 	repoDir := t.TempDir()
-	write(t, filepath.Join(repoDir, "legacy", "fleet", "110.0.3+up0.16.3.yaml"), "x")
+	// A version that is complete: its entry lists its archive first, and the archive is there.
+	write(t, filepath.Join(repoDir, "legacy", "fleet", "110.0.3+up0.16.3.yaml"), "apiVersion: v2\ndigest: "+strings.Repeat("a", 64)+
+		"\nname: fleet\nurls:\n- assets/fleet/fleet-110.0.3+up0.16.3.tgz\n- oci://registry.example.com/fleet:110.0.3_up0.16.3@sha256:"+strings.Repeat("b", 64)+
+		"\nversion: 110.0.3+up0.16.3\n")
+	write(t, filepath.Join(repoDir, "assets", "fleet", "fleet-110.0.3+up0.16.3.tgz"), "archive")
 
 	res := runImport(t, source, repoDir, "2.15")
 
@@ -195,13 +199,17 @@ func TestImportPushesToARegistryAndIndexAndAuditAcceptIt(t *testing.T) {
 	require.NoError(t, err)
 	manifest := manifestDigest(t, registry, "fleet", "110.0.3_up0.16.3")
 	require.Contains(t, string(entry), "oci://"+registry+"/fleet:110.0.3_up0.16.3@"+manifest, "the entry pins the manifest that is in the registry")
+	require.Contains(t, string(entry), "urls:\n- assets/fleet/fleet-110.0.3+up0.16.3.tgz\n- oci://", "and lists its archive first")
+	for _, file := range []string{"fleet/fleet-110.0.3+up0.16.3.tgz", "fleet/fleet-110.0.4+up0.16.4.tgz", "fleet-crd/fleet-crd-110.0.3+up0.16.3.tgz"} {
+		require.Equal(t, readFile(t, filepath.Join(source, "assets", file)), readFile(t, filepath.Join(repoDir, "assets", file)), file+" is copied as it is")
+	}
 
 	t.Run("index lists the legacy versions without the registry", func(t *testing.T) {
 		res := harness.Cargueiro(t, t.TempDir(), "index", "--repo", repoDir)
 
 		require.Zero(t, res.ExitCode, res.Stderr)
 		require.Equal(t, "add legacy fleet 110.0.3+up0.16.3\nadd legacy fleet 110.0.4+up0.16.4\nadd legacy fleet-crd 110.0.3+up0.16.3\n", res.Stdout)
-		require.Contains(t, readFile(t, filepath.Join(repoDir, "index.yaml")), "fleet:110.0.3_up0.16.3@"+manifest)
+		require.Contains(t, readFile(t, filepath.Join(repoDir, "index.yaml")), "    urls:\n    - assets/fleet/fleet-110.0.3+up0.16.3.tgz\n    - oci://"+registry+"/fleet:110.0.3_up0.16.3@"+manifest)
 	})
 
 	t.Run("audit leaves them out", func(t *testing.T) {
@@ -234,6 +242,41 @@ func TestImportAdoptsWhatWasPushedByARunThatWasCutOff(t *testing.T) {
 	require.Equal(t, "adopted fleet 110.0.4+up0.16.4\nadopted fleet 110.0.3+up0.16.3\n", res.Stdout)
 	require.Equal(t, before, manifestDigest(t, registry, "fleet", "110.0.3_up0.16.3"), "nothing is pushed again")
 	require.Contains(t, readFile(t, filepath.Join(repoDir, "legacy", "fleet", "110.0.3+up0.16.3.yaml")), "@"+before)
+}
+
+func TestImportBackfillsTheArchivesOfWhatWasImportedBefore(t *testing.T) {
+	source := oldSystem(t, map[string][]string{"fleet": {"110.0.3+up0.16.3", "110.0.4+up0.16.4"}}, nil)
+	registry := newRegistryPath(t)
+	fresh := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(fresh, "entries"), 0o750))
+	require.Zero(t, importForReal(t, source, fresh, registry).ExitCode)
+
+	// What an import wrote before the archives came back: the registry url only, and no archive.
+	repoDir := t.TempDir()
+	require.NoError(t, os.CopyFS(repoDir, os.DirFS(fresh)))
+	require.NoError(t, os.RemoveAll(filepath.Join(repoDir, "assets")))
+	for _, version := range []string{"110.0.3+up0.16.3", "110.0.4+up0.16.4"} {
+		path := filepath.Join(repoDir, "legacy", "fleet", version+".yaml")
+		write(t, path, strings.Replace(readFile(t, path), "- assets/fleet/fleet-"+version+".tgz\n", "", 1))
+	}
+
+	res := importForReal(t, source, repoDir, registry)
+
+	require.Zero(t, res.ExitCode, res.Stderr)
+	require.Equal(t, "archived fleet 110.0.4+up0.16.4\narchived fleet 110.0.3+up0.16.3\n", res.Stdout)
+	for _, version := range []string{"110.0.3+up0.16.3", "110.0.4+up0.16.4"} {
+		require.Equal(t, readFile(t, filepath.Join(fresh, "legacy", "fleet", version+".yaml")), readFile(t, filepath.Join(repoDir, "legacy", "fleet", version+".yaml")), "the entry is the one a new import writes")
+		require.Equal(t, readFile(t, filepath.Join(source, "assets", "fleet", "fleet-"+version+".tgz")), readFile(t, filepath.Join(repoDir, "assets", "fleet", "fleet-"+version+".tgz")))
+	}
+
+	t.Run("index accepts it, and a second run has nothing to do", func(t *testing.T) {
+		res := harness.Cargueiro(t, t.TempDir(), "index", "--repo", repoDir)
+		require.Zero(t, res.ExitCode, res.Stderr)
+
+		res = importForReal(t, source, repoDir, registry)
+		require.Zero(t, res.ExitCode, res.Stderr)
+		require.Equal(t, "nothing to import\n", res.Stdout)
+	})
 }
 
 func TestImportRefusesATagThatHasOtherContent(t *testing.T) {

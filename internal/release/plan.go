@@ -73,6 +73,10 @@ type Item struct {
 	Raw []byte
 	// Images are the images the chart lists, for a new version.
 	Images []Image
+	// Archive is the archive of the version in the staging repository, when its entry
+	// lists it, and is empty when it does not. It is copied to the production
+	// repository before the entry is written.
+	Archive string
 	// Validate says that the chart is checked against the rules before anything is copied:
 	// a new version is, a legacy one is not, since it was imported as it was published.
 	Validate bool
@@ -94,6 +98,10 @@ type Skipped struct {
 type Plan struct {
 	// Release are the versions that production does not have, by chart and version.
 	Release []Item
+	// Archive are the legacy versions that production has an entry for already but not
+	// complete, while the staging entry lists its archive: the archive is not in
+	// assets/ of production, or its entry does not list it. They need no registry.
+	Archive []Item
 	// Skipped are the versions that production does not have and that are not released:
 	// the withdrawn ones and the release candidates. Only a release of new versions has any.
 	Skipped []Skipped
@@ -112,7 +120,7 @@ func (p Plan) Report() string {
 	for _, skip := range p.Skipped {
 		fmt.Fprintf(&report, "skip %s %s: %s\n", skip.Chart, skip.Version, skip.Reason)
 	}
-	if len(p.Release) == 0 {
+	if len(p.Release) == 0 && len(p.Archive) == 0 {
 		report.WriteString("nothing to release\n")
 		return report.String()
 	}
@@ -121,6 +129,9 @@ func (p Plan) Report() string {
 		for _, image := range item.Images {
 			fmt.Fprintf(&report, "  image %s\n", image.Source.String())
 		}
+	}
+	for _, item := range p.Archive {
+		fmt.Fprintf(&report, "archive %s %s\n", item.Chart, item.Entry.Version)
 	}
 	for _, logo := range p.Logos {
 		fmt.Fprintf(&report, "copy logo %s\n", logo.Name)
@@ -134,7 +145,9 @@ func (p Plan) Report() string {
 // MakePlan works out what releasing the legacy versions would do: the ones in the
 // legacy/ of the staging repository that the production repository has neither in
 // its legacy/ nor in its index.yaml. A version that production has is left alone,
-// because a legacy entry never changes.
+// because a legacy entry never changes, unless the staging entry lists its archive and
+// production's does not, or its archive is not in assets/: that version is in
+// Plan.Archive and gets them.
 //
 // It fails, naming every version at fault, when a version is also an entry of the
 // new system in production, or when its entry cannot be read or does not pin a
@@ -151,6 +164,14 @@ func MakePlan(cfg *rules.Config, opts Options) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
+	inProduction, err := index.LegacyRefs(opts.Repo)
+	if err != nil {
+		return Plan{}, fmt.Errorf("production: %w", err)
+	}
+	hasEntry := make(map[index.Ref]struct{}, len(inProduction))
+	for _, ref := range inProduction {
+		hasEntry[ref] = struct{}{}
+	}
 
 	slices.SortFunc(staged, func(a, b index.Ref) int {
 		return cmp.Or(cmp.Compare(a.Chart, b.Chart), cmp.Compare(a.Version, b.Version))
@@ -158,7 +179,9 @@ func MakePlan(cfg *rules.Config, opts Options) (Plan, error) {
 	var plan Plan
 	var problems []error
 	for _, ref := range staged {
-		if _, done := released[ref]; done {
+		_, done := released[ref]
+		_, hasLegacy := hasEntry[ref]
+		if done && !hasLegacy {
 			continue
 		}
 		item, err := makeItem(cfg, opts, ref)
@@ -166,7 +189,20 @@ func MakePlan(cfg *rules.Config, opts Options) (Plan, error) {
 			problems = append(problems, err)
 			continue
 		}
-		plan.Release = append(plan.Release, item)
+		if !done {
+			plan.Release = append(plan.Release, item)
+			continue
+		}
+		// Production has the version in legacy/. It is left alone, unless it lacks what the
+		// staging one has.
+		incomplete, err := needsArchive(opts, item)
+		if err != nil {
+			problems = append(problems, fmt.Errorf("%s %s: %w", ref.Chart, ref.Version, err))
+			continue
+		}
+		if incomplete {
+			plan.Archive = append(plan.Archive, item)
+		}
 	}
 	if len(problems) > 0 {
 		return Plan{}, errors.Join(problems...)
@@ -176,6 +212,25 @@ func MakePlan(cfg *rules.Config, opts Options) (Plan, error) {
 		return Plan{}, err
 	}
 	return plan, nil
+}
+
+// needsArchive says whether a version that production has in legacy/ lacks what its
+// staging entry has, which is the archive: it is in the item when staging lists it. It is
+// when the archive is not in assets/ of production, or its entry does not list it.
+func needsArchive(opts Options, item Item) (bool, error) {
+	if item.Archive == "" {
+		return false, nil
+	}
+	ref := index.Ref{Chart: item.Chart, Version: item.Entry.Version}
+	archived, err := index.HasArchive(opts.Repo, ref)
+	if err != nil {
+		return false, err
+	}
+	entry, err := readLegacyEntry(opts.Repo, ref)
+	if err != nil {
+		return false, fmt.Errorf("production: %w", err)
+	}
+	return !archived || len(entry.URLs) != 2, nil
 }
 
 // inFamilies keeps the versions of the charts of the families. No families keeps
@@ -242,7 +297,23 @@ func makeItem(cfg *rules.Config, opts Options, ref index.Ref) (Item, error) {
 	if err != nil {
 		return Item{}, fmt.Errorf("%s: %w", name, err)
 	}
-	source, manifestDigest, err := pinnedManifest(chartVersion)
+	registryURL, err := legacyRegistryURL(chartVersion, ref)
+	if err != nil {
+		return Item{}, fmt.Errorf("%s: %w", name, err)
+	}
+	// The archive is copied when the staging entry lists it, and it must be there.
+	var archive string
+	if len(chartVersion.URLs) == 2 {
+		there, err := index.HasArchive(opts.From, ref)
+		if err != nil {
+			return Item{}, fmt.Errorf("staging: %w", err)
+		}
+		if !there {
+			return Item{}, fmt.Errorf("%s: the entry lists its archive, but staging has none in %s", name, index.ArchiveName(ref))
+		}
+		archive = filepath.Join(opts.From, filepath.FromSlash(index.ArchiveName(ref)))
+	}
+	source, manifestDigest, err := pinnedManifestOf(registryURL)
 	if err != nil {
 		return Item{}, fmt.Errorf("%s: %w", name, err)
 	}
@@ -255,11 +326,11 @@ func makeItem(cfg *rules.Config, opts Options, ref index.Ref) (Item, error) {
 	if err != nil {
 		return Item{}, fmt.Errorf("%s: %w", name, err)
 	}
-	destination, err := oci.ParseChartRef(repository + ":" + tagOf(chartVersion))
+	destination, err := oci.ParseChartRef(repository + ":" + tagOfURL(registryURL))
 	if err != nil {
 		return Item{}, fmt.Errorf("%s: %w", name, err)
 	}
-	return Item{Chart: ref.Chart, Entry: chartVersion, Source: source, ManifestDigest: manifestDigest, Destination: destination, Dir: index.LegacyDir}, nil
+	return Item{Chart: ref.Chart, Entry: chartVersion, Source: source, ManifestDigest: manifestDigest, Destination: destination, Dir: index.LegacyDir, Archive: archive}, nil
 }
 
 // readLegacyEntry reads the legacy entry of ref in the repository dir.
@@ -278,27 +349,53 @@ func readLegacyEntry(dir string, ref index.Ref) (*repo.ChartVersion, error) {
 	return &entry, nil
 }
 
-// pinnedManifest returns where the chart of a legacy entry is in the registry and the
+// legacyRegistryURL returns the URL of the registry of a legacy entry. A legacy entry
+// has the URL of the registry only, as it was imported, or the path of the archive of
+// its version first and then the URL of the registry. Nothing else is a legacy entry.
+func legacyRegistryURL(entry *repo.ChartVersion, ref index.Ref) (string, error) {
+	switch len(entry.URLs) {
+	case 1:
+		return entry.URLs[0], nil
+	case 2:
+		if want := index.ArchiveName(ref); entry.URLs[0] != want {
+			return "", fmt.Errorf("the entry has the first url %q, and it must be the path of the archive, %s", entry.URLs[0], want)
+		}
+		return entry.URLs[1], nil
+	}
+	return "", fmt.Errorf("the entry has %d urls, and it must have one or two", len(entry.URLs))
+}
+
+// pinnedManifest returns where the chart of an entry is in the registry and the
 // digest of its manifest, from its only URL: oci://host/path/chart:tag@sha256:<hex>.
 func pinnedManifest(entry *repo.ChartVersion) (oci.ChartRepo, string, error) {
 	if len(entry.URLs) != 1 {
 		return oci.ChartRepo{}, "", fmt.Errorf("the entry has %d urls, and it must have one", len(entry.URLs))
 	}
-	address, manifestDigest, pinned := strings.Cut(entry.URLs[0], "@")
+	return pinnedManifestOf(entry.URLs[0])
+}
+
+// pinnedManifestOf is pinnedManifest for the URL of the registry itself.
+func pinnedManifestOf(url string) (oci.ChartRepo, string, error) {
+	address, manifestDigest, pinned := strings.Cut(url, "@")
 	if !pinned || !strings.HasPrefix(manifestDigest, "sha256:") {
-		return oci.ChartRepo{}, "", fmt.Errorf("the url %q does not pin a manifest by its sha256 digest", entry.URLs[0])
+		return oci.ChartRepo{}, "", fmt.Errorf("the url %q does not pin a manifest by its sha256 digest", url)
 	}
 	ref, err := oci.ParseChartRef(address)
 	if err != nil {
-		return oci.ChartRepo{}, "", fmt.Errorf("the url %q: %w", entry.URLs[0], err)
+		return oci.ChartRepo{}, "", fmt.Errorf("the url %q: %w", url, err)
 	}
 	return oci.ChartRepo{Host: ref.Host, Repository: ref.Repository}, manifestDigest, nil
 }
 
-// tagOf returns the tag the entry of a legacy version has in the registry, which its
+// tagOf returns the tag the entry of a version has in the registry, which its only
 // url says.
 func tagOf(entry *repo.ChartVersion) string {
-	address, _, _ := strings.Cut(entry.URLs[0], "@")
+	return tagOfURL(entry.URLs[0])
+}
+
+// tagOfURL returns the tag of the URL of the registry.
+func tagOfURL(url string) string {
+	address, _, _ := strings.Cut(url, "@")
 	ref, err := oci.ParseChartRef(address)
 	if err != nil {
 		return ""

@@ -11,8 +11,10 @@
 #
 # For each family of rules.yaml that is released from rancher-charts, and for each
 # Rancher minor of the old system in it (2.10 to 2.15), it runs `cargueiro import`,
-# which pushes what the registry does not have and writes legacy/<chart>/<version>.yaml.
-# When a family got anything, it commits legacy/ and assets/logos/ as
+# which pushes what the registry does not have, copies the archive of the version and
+# writes legacy/<chart>/<version>.yaml, and completes the versions that were imported
+# before without their archive.
+# When a family got anything, it commits legacy/ and assets/ as
 # "legacy: import <family>". After the last family it runs `cargueiro index`, which
 # needs no registry for legacy versions, and commits index.yaml. Then it checks that
 # nothing is left to import.
@@ -169,7 +171,7 @@ mapfile -t minors < <(list_minors)
 # The work is only done in these paths, so that a commit has nothing but imported
 # versions. A run that was cut off leaves its files here, uncommitted, and the next
 # one finishes them.
-work_paths=(legacy assets/logos index.yaml)
+work_paths=(legacy assets index.yaml)
 
 if [ "$dry_run" -eq 0 ]; then
 	pathspec=(.)
@@ -197,13 +199,13 @@ run_import() {
 	return "$status"
 }
 
-# commit_family commits what the family left in legacy/ and assets/logos/, with the
+# commit_family commits what the family left in legacy/ and assets/, with the
 # number of versions of each minor in the message. It does nothing when there is
 # nothing to commit.
 commit_family() {
 	local family=$1 summary=$2 path
 	local paths=()
-	for path in legacy assets/logos; do
+	for path in legacy assets; do
 		[ ! -e "$repo_dir/$path" ] || paths+=("$path")
 	done
 	[ ${#paths[@]} -gt 0 ] || return 0
@@ -220,7 +222,7 @@ if [ "$dry_run" -eq 1 ]; then
 	for family in "${families[@]}"; do
 		for minor in "${minors[@]}"; do
 			run_import "$family" "$minor" --dry-run || die "the dry run of $family $minor failed"
-			count=$(grep -c '^import ' "$output" || true)
+			count=$(grep -c -E '^(import|archive) ' "$output" || true)
 			if [ "$count" -gt 0 ]; then
 				echo "$family $minor: $count versions to import"
 				total=$((total + count))
@@ -235,7 +237,7 @@ for family in "${families[@]}"; do
 	summary=""
 	for minor in "${minors[@]}"; do
 		run_import "$family" "$minor" || die "the import of $family $minor failed: run it again to finish, what was done is kept"
-		count=$(grep -c -E '^(pushed|adopted) ' "$output" || true)
+		count=$(grep -c -E '^(pushed|adopted|archived) ' "$output" || true)
 		if [ "$count" -gt 0 ]; then
 			echo "$family $minor: $count versions"
 			summary+="$minor: $count versions"$'\n'

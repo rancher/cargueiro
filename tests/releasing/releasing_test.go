@@ -168,6 +168,8 @@ func TestReleaseCopiesBetweenRegistriesAndKeepsTheManifest(t *testing.T) {
 	entry := readFile(t, filepath.Join(production, "legacy", "fleet", "110.0.3+up0.16.3.yaml"))
 	require.Contains(t, entry, "oci://"+productionRegistry+"/fleet:110.0.3_up0.16.3@"+released, "the entry points to production")
 	require.NotContains(t, entry, stagingRegistry)
+	require.Contains(t, entry, "urls:\n- assets/fleet/fleet-110.0.3+up0.16.3.tgz\n- oci://", "the entry lists its archive first")
+	require.Equal(t, readFile(t, filepath.Join(staging, "assets", "fleet", "fleet-110.0.3+up0.16.3.tgz")), readFile(t, filepath.Join(production, "assets", "fleet", "fleet-110.0.3+up0.16.3.tgz")), "and the archive is copied as it is")
 
 	t.Run("index lists them", func(t *testing.T) {
 		res := harness.Cargueiro(t, t.TempDir(), "index", "--repo", production)
@@ -179,6 +181,45 @@ func TestReleaseCopiesBetweenRegistriesAndKeepsTheManifest(t *testing.T) {
 	t.Run("a second run has nothing to release", func(t *testing.T) {
 		res := release(t, staging, production, productionRegistry)
 
+		require.Zero(t, res.ExitCode, res.Stderr)
+		require.Equal(t, "nothing to release\n", res.Stdout)
+	})
+}
+
+func TestReleaseGivesTheVersionsProductionHasTheirArchive(t *testing.T) {
+	source := oldSystem(t, map[string][]string{"fleet": {"110.0.3+up0.16.3", "110.0.4+up0.16.4"}}, "old")
+	staging, _ := stagingRepo(t, source)
+	fresh, productionRegistry := t.TempDir(), productionPath(t)
+	require.Zero(t, release(t, staging, fresh, productionRegistry).ExitCode)
+
+	// Production as it is today: the entries list the registry only, and there are no archives.
+	production := t.TempDir()
+	require.NoError(t, os.CopyFS(production, os.DirFS(fresh)))
+	require.NoError(t, os.RemoveAll(filepath.Join(production, "assets", "fleet")))
+	for _, version := range []string{"110.0.3+up0.16.3", "110.0.4+up0.16.4"} {
+		path := filepath.Join(production, "legacy", "fleet", version+".yaml")
+		write(t, path, strings.Replace(readFile(t, path), "- assets/fleet/fleet-"+version+".tgz\n", "", 1))
+	}
+
+	dry := release(t, staging, production, productionRegistry, "--dry-run")
+	require.Zero(t, dry.ExitCode, dry.Stderr)
+	require.Equal(t, "archive fleet 110.0.3+up0.16.3\narchive fleet 110.0.4+up0.16.4\n", dry.Stdout)
+	require.NoDirExists(t, filepath.Join(production, "assets", "fleet"), "a dry run writes nothing")
+
+	res := release(t, staging, production, productionRegistry)
+
+	require.Zero(t, res.ExitCode, res.Stdout+res.Stderr)
+	require.Equal(t, "archived fleet 110.0.3+up0.16.3\narchived fleet 110.0.4+up0.16.4\n\nreleased 0 versions, adopted 0, archived 2\n", res.Stdout)
+	for _, version := range []string{"110.0.3+up0.16.3", "110.0.4+up0.16.4"} {
+		require.Equal(t, readFile(t, filepath.Join(fresh, "legacy", "fleet", version+".yaml")), readFile(t, filepath.Join(production, "legacy", "fleet", version+".yaml")), "the entry is the one a release writes")
+		require.Equal(t, readFile(t, filepath.Join(fresh, "assets", "fleet", "fleet-"+version+".tgz")), readFile(t, filepath.Join(production, "assets", "fleet", "fleet-"+version+".tgz")))
+	}
+
+	t.Run("index accepts it, and a second run has nothing to release", func(t *testing.T) {
+		res := harness.Cargueiro(t, t.TempDir(), "index", "--repo", production)
+		require.Zero(t, res.ExitCode, res.Stderr)
+
+		res = release(t, staging, production, productionRegistry)
 		require.Zero(t, res.ExitCode, res.Stderr)
 		require.Equal(t, "nothing to release\n", res.Stdout)
 	})

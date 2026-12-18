@@ -3,6 +3,7 @@ package release
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -143,11 +144,32 @@ func TestMakePlanFails(t *testing.T) {
 			wantErr: "does not pin a manifest by its sha256 digest",
 		},
 		{
-			name: "the entry has two urls",
+			name: "the entry has two urls and the first is not the archive of the version",
 			setup: func(t *testing.T, staging, _ string) {
 				writeLegacy(t, staging, "fleet", "110.0.3+up0.16.3", "", legacyURL("fleet", "a", "sha256:a"), legacyURL("fleet", "b", "sha256:b"))
 			},
-			wantErr: "the entry has 2 urls, and it must have one",
+			wantErr: "must be the path of the archive, assets/fleet/fleet-110.0.3+up0.16.3.tgz",
+		},
+		{
+			name: "the entry lists the archive of another version",
+			setup: func(t *testing.T, staging, _ string) {
+				writeLegacy(t, staging, "fleet", "110.0.3+up0.16.3", "", "assets/fleet/fleet-110.0.2+up0.16.2.tgz", legacyURL("fleet", "110.0.3_up0.16.3", "sha256:bbb"))
+			},
+			wantErr: "must be the path of the archive, assets/fleet/fleet-110.0.3+up0.16.3.tgz",
+		},
+		{
+			name: "the entry has three urls",
+			setup: func(t *testing.T, staging, _ string) {
+				writeLegacy(t, staging, "fleet", "110.0.3+up0.16.3", "", "a", "b", "c")
+			},
+			wantErr: "the entry has 3 urls, and it must have one or two",
+		},
+		{
+			name: "the entry has no url",
+			setup: func(t *testing.T, staging, _ string) {
+				writeLegacy(t, staging, "fleet", "110.0.3+up0.16.3", "")
+			},
+			wantErr: "the entry has 0 urls, and it must have one or two",
 		},
 		{
 			name: "the entry is of another version",
@@ -246,5 +268,176 @@ func TestMakePlanFamilies(t *testing.T) {
 		_, err := MakePlan(cfg, Options{From: staging, Repo: production, Families: []string{"fleet", "not-a-family"}})
 
 		require.ErrorContains(t, err, `family "not-a-family" is not listed in the rules file`)
+	})
+}
+
+func TestMakePlanOfAnEntryThatListsItsArchive(t *testing.T) {
+	staging, production := t.TempDir(), t.TempDir()
+	writeLegacy(t, staging, "fleet", "110.0.3+up0.16.3", "", "assets/fleet/fleet-110.0.3+up0.16.3.tgz", legacyURL("fleet", "110.0.3_up0.16.3", "sha256:bbb"))
+	writeFile(t, filepath.Join(staging, "assets", "fleet", "fleet-110.0.3+up0.16.3.tgz"), "archive")
+
+	plan, err := MakePlan(loadRules(t), Options{From: staging, Repo: production})
+
+	require.NoError(t, err)
+	require.Len(t, plan.Release, 1)
+	item := plan.Release[0]
+	require.Equal(t, filepath.Join(staging, "assets", "fleet", "fleet-110.0.3+up0.16.3.tgz"), item.Archive, "the archive to copy is the one of staging")
+	require.Equal(t, "sha256:bbb", item.ManifestDigest, "the manifest is the one of the registry url")
+	require.Equal(t, stagingHost+"/fleet", item.Source.Host+"/"+item.Source.Repository)
+	require.Equal(t, "110.0.3_up0.16.3", item.Destination.Tag)
+}
+
+// writeFullLegacy writes a legacy entry as an import writes it, which index reads: the
+// digest of an archive and a url that pins a manifest. With archiveURL the path of the
+// archive is the first url, and with archive the archive is in assets/ too.
+func writeFullLegacy(t *testing.T, dir, name, version string, archiveURL, archive bool) {
+	t.Helper()
+
+	urls := []string{legacyURL(name, strings.ReplaceAll(version, "+", "_"), "sha256:"+strings.Repeat("b", 64))}
+	if archiveURL {
+		urls = append([]string{"assets/" + name + "/" + name + "-" + version + ".tgz"}, urls...)
+	}
+	entry := repo.ChartVersion{Metadata: &chart.Metadata{Name: name, Version: version}, URLs: urls, Digest: strings.Repeat("a", 64)}
+	data, err := yaml.Marshal(&entry)
+	require.NoError(t, err)
+	writeFile(t, filepath.Join(dir, "legacy", name, version+".yaml"), string(data))
+	if archive {
+		writeFile(t, filepath.Join(dir, "assets", name, name+"-"+version+".tgz"), "archive of "+name+" "+version)
+	}
+}
+
+func TestMakePlanReleasesTheArchiveOfAVersion(t *testing.T) {
+	const version = "110.0.3+up0.16.3"
+	cfg := loadRules(t)
+
+	t.Run("the archive that staging lists is the one to copy", func(t *testing.T) {
+		staging, production := t.TempDir(), t.TempDir()
+		writeFullLegacy(t, staging, "fleet", version, true, true)
+
+		plan, err := MakePlan(cfg, Options{From: staging, Repo: production})
+
+		require.NoError(t, err)
+		require.Equal(t, filepath.Join(staging, "assets", "fleet", "fleet-"+version+".tgz"), plan.Release[0].Archive)
+		require.Empty(t, plan.Archive)
+	})
+
+	t.Run("an entry that does not list its archive has none to copy", func(t *testing.T) {
+		staging, production := t.TempDir(), t.TempDir()
+		writeFullLegacy(t, staging, "fleet", version, false, false)
+
+		plan, err := MakePlan(cfg, Options{From: staging, Repo: production})
+
+		require.NoError(t, err)
+		require.Empty(t, plan.Release[0].Archive)
+	})
+
+	t.Run("an entry that lists an archive that staging does not have is named", func(t *testing.T) {
+		staging, production := t.TempDir(), t.TempDir()
+		writeFullLegacy(t, staging, "fleet", version, true, false)
+
+		_, err := MakePlan(cfg, Options{From: staging, Repo: production})
+
+		require.ErrorContains(t, err, "fleet "+version+": the entry lists its archive, but staging has none in assets/fleet/fleet-"+version+".tgz")
+	})
+}
+
+func TestMakePlanOfVersionsThatProductionHasWithoutTheirArchive(t *testing.T) {
+	const (
+		one = "110.0.3+up0.16.3"
+		two = "110.0.4+up0.16.4"
+	)
+	cfg := loadRules(t)
+
+	tests := []struct {
+		name        string
+		setup       func(t *testing.T, staging, production string)
+		wantArchive []string
+		wantRelease []string
+		wantReport  string
+	}{
+		{
+			name: "production has the old entry and no archive, and staging has both",
+			setup: func(t *testing.T, staging, production string) {
+				writeFullLegacy(t, staging, "fleet", one, true, true)
+				writeFullLegacy(t, production, "fleet", one, false, false)
+			},
+			wantArchive: []string{"fleet " + one},
+			wantReport:  "archive fleet " + one + "\n",
+		},
+		{
+			name: "production has the archive and its entry does not list it",
+			setup: func(t *testing.T, staging, production string) {
+				writeFullLegacy(t, staging, "fleet", one, true, true)
+				writeFullLegacy(t, production, "fleet", one, false, true)
+			},
+			wantArchive: []string{"fleet " + one},
+			wantReport:  "archive fleet " + one + "\n",
+		},
+		{
+			name: "production has an entry that lists the archive and the archive is gone",
+			setup: func(t *testing.T, staging, production string) {
+				writeFullLegacy(t, staging, "fleet", one, true, true)
+				writeFullLegacy(t, production, "fleet", one, true, false)
+			},
+			wantArchive: []string{"fleet " + one},
+			wantReport:  "archive fleet " + one + "\n",
+		},
+		{
+			name: "production has both: there is nothing to do",
+			setup: func(t *testing.T, staging, production string) {
+				writeFullLegacy(t, staging, "fleet", one, true, true)
+				writeFullLegacy(t, production, "fleet", one, true, true)
+			},
+			wantReport: "nothing to release\n",
+		},
+		{
+			name: "staging has not got the archive either: production is left alone",
+			setup: func(t *testing.T, staging, production string) {
+				writeFullLegacy(t, staging, "fleet", one, false, false)
+				writeFullLegacy(t, production, "fleet", one, false, false)
+			},
+			wantReport: "nothing to release\n",
+		},
+		{
+			name: "one to release and one to give its archive",
+			setup: func(t *testing.T, staging, production string) {
+				writeFullLegacy(t, staging, "fleet", one, true, true)
+				writeFullLegacy(t, staging, "fleet", two, true, true)
+				writeFullLegacy(t, production, "fleet", one, false, false)
+			},
+			wantRelease: []string{"fleet " + two},
+			wantArchive: []string{"fleet " + one},
+			wantReport:  "release fleet " + two + "\narchive fleet " + one + "\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			staging, production := t.TempDir(), t.TempDir()
+			tt.setup(t, staging, production)
+
+			plan, err := MakePlan(cfg, Options{From: staging, Repo: production})
+
+			require.NoError(t, err)
+			var archive, release []string
+			for _, item := range plan.Archive {
+				archive = append(archive, item.Chart+" "+item.Entry.Version)
+			}
+			for _, item := range plan.Release {
+				release = append(release, item.Chart+" "+item.Entry.Version)
+			}
+			require.Equal(t, tt.wantArchive, archive)
+			require.Equal(t, tt.wantRelease, release)
+			require.Equal(t, tt.wantReport, plan.Report())
+		})
+	}
+
+	t.Run("a staging entry that lists an archive staging does not have is named", func(t *testing.T) {
+		staging, production := t.TempDir(), t.TempDir()
+		writeFullLegacy(t, staging, "fleet", one, true, false)
+		writeFullLegacy(t, production, "fleet", one, false, false)
+
+		_, err := MakePlan(cfg, Options{From: staging, Repo: production})
+
+		require.ErrorContains(t, err, "the entry lists its archive, but staging has none")
 	})
 }

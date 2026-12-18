@@ -26,7 +26,11 @@ func checkURLs(s *snapshot) (string, error) {
 			found = append(found, fmt.Errorf("%s: %w", versionName(v), err))
 			continue
 		}
-		if err := index.CheckURL(repository, v.entry); err != nil {
+		check := index.CheckURL
+		if v.legacy {
+			check = index.CheckLegacyURL
+		}
+		if err := check(repository, v.entry); err != nil {
 			found = append(found, err)
 		}
 	}

@@ -19,7 +19,7 @@ import (
 func writeArchives(dir string, archives map[Ref][]byte) (undo func() error, err error) {
 	var batch fsutil.Batch
 	for _, ref := range slices.SortedFunc(maps.Keys(archives), compareRefs) {
-		if err := batch.Write(filepath.Join(dir, archiveName(ref)), archives[ref]); err != nil {
+		if err := batch.Write(filepath.Join(dir, ArchiveName(ref)), archives[ref]); err != nil {
 			return nil, errors.Join(err, batch.Undo())
 		}
 	}

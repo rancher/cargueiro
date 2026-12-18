@@ -167,6 +167,25 @@ func TestRunCopiesAndWritesTheEntryLast(t *testing.T) {
 	require.Equal(t, "abc", entry.Digest, "the rest of the entry is the one of staging")
 }
 
+func TestRunKeepsTheArchiveUrlOfAnEntryThatListsIt(t *testing.T) {
+	const version = "110.0.3+up0.16.3"
+	staging, production := t.TempDir(), t.TempDir()
+	writeLegacy(t, staging, "fleet", version, "", "assets/fleet/fleet-"+version+".tgz", legacyURL("fleet", "110.0.3_up0.16.3", "sha256:bbb"))
+	writeFile(t, filepath.Join(staging, "assets", "fleet", "fleet-"+version+".tgz"), "archive")
+	opts := Options{From: staging, Repo: production}
+	plan, err := MakePlan(loadRules(t), opts)
+	require.NoError(t, err)
+
+	_, err = Run(context.Background(), opts, plan, newFakeRegistry(), &bytes.Buffer{})
+
+	require.NoError(t, err)
+	entry := entryOf(t, production, version)
+	require.Equal(t, []string{
+		"assets/fleet/fleet-" + version + ".tgz",
+		"oci://registry.suse.com/rancher/catalog/fleet:110.0.3_up0.16.3@sha256:bbb",
+	}, entry.URLs, "the path of the archive stays first, and the registry is the one of production")
+}
+
 func TestRunSecondRunHasNothingToDo(t *testing.T) {
 	opts, plan := stage(t, "110.0.3+up0.16.3")
 	reg := newFakeRegistry()
@@ -297,4 +316,179 @@ func TestRunStopsWhenTheContextIsDone(t *testing.T) {
 	_, err := Run(ctx, opts, plan, newFakeRegistry(), &bytes.Buffer{})
 
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+// runPlan makes the plan of releasing from staging into production and runs it.
+func runPlan(t *testing.T, staging, production string) (Result, string, error) {
+	t.Helper()
+
+	opts := Options{From: staging, Repo: production}
+	plan, err := MakePlan(loadRules(t), opts)
+	require.NoError(t, err)
+	var report bytes.Buffer
+	result, err := Run(context.Background(), opts, plan, newFakeRegistry(), &report)
+	return result, report.String(), err
+}
+
+// sameFiles fails unless the folders a and b have the same files with the same content.
+func sameFiles(t *testing.T, a, b string) {
+	t.Helper()
+
+	files := func(dir string) map[string]string {
+		out := map[string]string{}
+		require.NoError(t, filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+			require.NoError(t, err)
+			if d.IsDir() {
+				return nil
+			}
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			rel, err := filepath.Rel(dir, path)
+			require.NoError(t, err)
+			out[rel] = string(data)
+			return nil
+		}))
+		return out
+	}
+	require.Equal(t, files(a), files(b))
+}
+
+func TestRunCopiesTheArchiveBeforeTheEntry(t *testing.T) {
+	const version = "110.0.3+up0.16.3"
+	staging, production := t.TempDir(), t.TempDir()
+	writeFullLegacy(t, staging, "fleet", version, true, true)
+
+	result, report, err := runPlan(t, staging, production)
+
+	require.NoError(t, err)
+	require.True(t, result.Done())
+	require.Equal(t, "released fleet "+version+"\n", report)
+	want, err := os.ReadFile(filepath.Join(staging, "assets", "fleet", "fleet-"+version+".tgz"))
+	require.NoError(t, err)
+	got, err := os.ReadFile(filepath.Join(production, "assets", "fleet", "fleet-"+version+".tgz"))
+	require.NoError(t, err)
+	require.Equal(t, want, got, "the archive is copied as it is")
+	require.Equal(t, "assets/fleet/fleet-"+version+".tgz", entryOf(t, production, version).URLs[0])
+
+	t.Run("an archive that is there already is not replaced", func(t *testing.T) {
+		staging, production := t.TempDir(), t.TempDir()
+		writeFullLegacy(t, staging, "fleet", version, true, true)
+		writeFile(t, filepath.Join(production, "assets", "fleet", "fleet-"+version+".tgz"), "left by a run that was cut off")
+
+		_, _, err := runPlan(t, staging, production)
+
+		require.NoError(t, err)
+		kept, err := os.ReadFile(filepath.Join(production, "assets", "fleet", "fleet-"+version+".tgz"))
+		require.NoError(t, err)
+		require.Equal(t, "left by a run that was cut off", string(kept))
+	})
+
+	t.Run("no entry is written when the archive cannot be copied", func(t *testing.T) {
+		staging, production := t.TempDir(), t.TempDir()
+		writeFullLegacy(t, staging, "fleet", version, true, true)
+		require.NoError(t, os.MkdirAll(filepath.Join(production, "assets", "fleet", "fleet-"+version+".tgz"), 0o750))
+
+		result, _, err := runPlan(t, staging, production)
+
+		require.NoError(t, err)
+		require.False(t, result.Done())
+		require.Len(t, result.Failed, 1)
+		require.NoFileExists(t, filepath.Join(production, "legacy", "fleet", version+".yaml"))
+	})
+
+	t.Run("a version whose entry lists no archive copies none", func(t *testing.T) {
+		staging, production := t.TempDir(), t.TempDir()
+		writeFullLegacy(t, staging, "fleet", version, false, false)
+
+		_, _, err := runPlan(t, staging, production)
+
+		require.NoError(t, err)
+		require.NoDirExists(t, filepath.Join(production, "assets"))
+	})
+}
+
+func TestRunGivesTheVersionsProductionHasTheirArchive(t *testing.T) {
+	const (
+		one = "110.0.3+up0.16.3"
+		two = "110.0.4+up0.16.4"
+	)
+	staging := t.TempDir()
+	writeFullLegacy(t, staging, "fleet", one, true, true)
+	writeFullLegacy(t, staging, "fleet", two, true, true)
+
+	// What a release gives production from nothing, which is what the backfill must end up with.
+	fresh := t.TempDir()
+	_, _, err := runPlan(t, staging, fresh)
+	require.NoError(t, err)
+
+	// Production as it is today: the entries list the registry only, and there are no archives.
+	production := t.TempDir()
+	writeFullLegacy(t, production, "fleet", one, false, false)
+	writeFullLegacy(t, production, "fleet", two, false, false)
+	// Their registry url is the one the release writes.
+	for _, v := range []string{one, two} {
+		path := filepath.Join(production, "legacy", "fleet", v+".yaml")
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, []byte(strings.ReplaceAll(string(data), stagingHost, "registry.suse.com/rancher/catalog")), 0o600))
+	}
+	freshEntry, err := os.ReadFile(filepath.Join(fresh, "legacy", "fleet", one+".yaml"))
+	require.NoError(t, err)
+	require.Contains(t, string(freshEntry), "registry.suse.com/rancher/catalog/fleet:110.0.3_up0.16.3", "the fresh release has the production registry")
+
+	result, report, err := runPlan(t, staging, production)
+
+	require.NoError(t, err)
+	require.True(t, result.Done())
+	require.Equal(t, "archived fleet "+one+"\narchived fleet "+two+"\n", report)
+	require.Len(t, result.Archived, 2)
+	require.Equal(t, "released 0 versions, adopted 0, archived 2\n", result.Summary())
+	sameFiles(t, fresh, production)
+
+	t.Run("a second run has nothing to do", func(t *testing.T) {
+		result, report, err := runPlan(t, staging, production)
+
+		require.NoError(t, err)
+		require.Empty(t, result.Archived)
+		require.Empty(t, report)
+	})
+}
+
+func TestRunKeepsGivingArchivesWhenOneFails(t *testing.T) {
+	const (
+		one = "110.0.3+up0.16.3"
+		two = "110.0.4+up0.16.4"
+	)
+	staging, production := t.TempDir(), t.TempDir()
+	for _, v := range []string{one, two} {
+		writeFullLegacy(t, staging, "fleet", v, true, true)
+		writeFullLegacy(t, production, "fleet", v, false, false)
+	}
+	opts := Options{From: staging, Repo: production}
+	plan, err := MakePlan(loadRules(t), opts)
+	require.NoError(t, err)
+	// Something that is not a file appears where the first archive goes, after the plan.
+	require.NoError(t, os.MkdirAll(filepath.Join(production, "assets", "fleet", "fleet-"+one+".tgz"), 0o750))
+	var buffer bytes.Buffer
+
+	result, err := Run(context.Background(), opts, plan, nil, &buffer)
+	report := buffer.String()
+
+	require.NoError(t, err)
+	require.False(t, result.Done())
+	require.Len(t, result.Failed, 1)
+	require.Equal(t, one, result.Failed[0].Item.Entry.Version)
+	require.Len(t, result.Archived, 1)
+	require.Contains(t, report, "failed fleet "+one)
+	require.Contains(t, report, "archived fleet "+two)
+	require.NotContains(t, entryOfText(t, production, one), "assets/fleet", "the entry of the one that failed is as it was")
+}
+
+// entryOfText returns the text of the legacy entry of fleet in a version.
+func entryOfText(t *testing.T, dir, version string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(dir, "legacy", "fleet", version+".yaml"))
+	require.NoError(t, err)
+	return string(data)
 }
