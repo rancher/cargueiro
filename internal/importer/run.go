@@ -180,7 +180,7 @@ func copyArchive(repoDir string, item Item) error {
 	ref := index.Ref{Chart: item.Chart, Version: item.Entry.Version}
 	name := fmt.Sprintf("%s %s", item.Chart, item.Entry.Version)
 
-	there, err := hasArchive(repoDir, ref)
+	there, err := index.HasArchive(repoDir, ref)
 	if err != nil {
 		return err
 	}

@@ -164,7 +164,7 @@ func isComplete(repoDir string, ref index.Ref) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	archived, err := hasArchive(repoDir, ref)
+	archived, err := index.HasArchive(repoDir, ref)
 	if err != nil {
 		return false, err
 	}
