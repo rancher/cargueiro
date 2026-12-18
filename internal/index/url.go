@@ -23,11 +23,29 @@ func CheckURL(repository string, entry *repo.ChartVersion) error {
 	if len(entry.URLs) != 1 {
 		return fmt.Errorf("%s %s has %d urls: it must have exactly one", entry.Name, entry.Version, len(entry.URLs))
 	}
+	return checkRegistryURL(repository, entry, entry.URLs[0])
+}
 
+// CheckLegacyURL is CheckURL for a legacy version: its URLs are the path of its
+// archive in assets/ and then where its version is pulled from, which must be as
+// CheckURL says. A client reads the first, and the registry is the second.
+func CheckLegacyURL(repository string, entry *repo.ChartVersion) error {
+	if len(entry.URLs) != 2 {
+		return fmt.Errorf("%s %s is a legacy version and has %d urls: it must have two, its archive and then the registry", entry.Name, entry.Version, len(entry.URLs))
+	}
+	if want := ArchiveName(Ref{Chart: entry.Name, Version: entry.Version}); entry.URLs[0] != want {
+		return fmt.Errorf("%s %s has the first url %q, but it must be %s", entry.Name, entry.Version, entry.URLs[0], want)
+	}
+	return checkRegistryURL(repository, entry, entry.URLs[1])
+}
+
+// checkRegistryURL fails unless url is oci://<repository>:<tag>@sha256:<digest> for
+// the version of the entry.
+func checkRegistryURL(repository string, entry *repo.ChartVersion, url string) error {
 	prefix := "oci://" + repository + ":" + version.ToOCITag(entry.Version) + "@"
-	digest, found := strings.CutPrefix(entry.URLs[0], prefix)
+	digest, found := strings.CutPrefix(url, prefix)
 	if !found || !digestForm.MatchString(digest) {
-		return fmt.Errorf("%s %s has the url %q, but it must be %ssha256:<digest>", entry.Name, entry.Version, entry.URLs[0], prefix)
+		return fmt.Errorf("%s %s has the url %q, but it must be %ssha256:<digest>", entry.Name, entry.Version, url, prefix)
 	}
 	return nil
 }

@@ -144,7 +144,7 @@ func TestAuditTextPrintsOneProblemToALine(t *testing.T) {
 func TestAuditProductionAndLegacy(t *testing.T) {
 	dir := t.TempDir()
 	text := "apiVersion: v1\nentries:\n  fleet:\n  - apiVersion: v2\n    name: fleet\n    version: 110.0.3+up0.16.3\n    digest: " + auditArchive +
-		"\n    urls:\n    - oci://registry.suse.com/rancher/catalog/fleet:110.0.3_up0.16.3@" + auditManifest + "\n"
+		"\n    urls:\n    - assets/fleet/fleet-110.0.3+up0.16.3.tgz\n    - oci://registry.suse.com/rancher/catalog/fleet:110.0.3_up0.16.3@" + auditManifest + "\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.yaml"), []byte(text), 0o600))
 	legacy := filepath.Join(dir, "legacy", "fleet")
 	require.NoError(t, os.MkdirAll(legacy, 0o750))

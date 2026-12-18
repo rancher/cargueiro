@@ -16,7 +16,7 @@ Credentials are optional. Without them the registry is read anonymously, which i
 
 `--output` is `text` (the default) or `json`, a list of the results.
 
-The versions in `legacy/` are left out by default. They were imported as they were published, and the import checks them when it writes them, so they are not read from the registry, not held to the URL the rules say, and not counted. `--legacy` audits them like any other version, which is what a repository that only has legacy versions needs, such as the production one: each is read from the registry, and its URL, manifest and digest are checked.
+The versions in `legacy/` are left out by default. They were imported as they were published, and the import checks them when it writes them, so they are not read from the registry, not held to the URL the rules say, and not counted. `--legacy` audits them like any other version, which is what a repository that only has legacy versions needs, such as the production one: each is read from the registry, and its URL, manifest and digest are checked. The URLs of a legacy version are two: the path of its archive in `assets/`, then the registry, and the registry one is what the manifest check compares.
 
 `--production` audits against the production registry of the edition of each chart, `registry.suse.com/rancher/catalog` for the charts of `rancher-charts`, instead of the staging one. A version whose URL points to the staging registry is then not valid.
 
